@@ -1,0 +1,31 @@
+# Secrets and credentials (SEC-WF-02). Never commit these.
+.env*
+.aws/
+*.pem
+
+# Dependencies and build output
+node_modules/
+coverage/
+reports/
+cdk.out/
+web/dist/
+*.tmp-*
+
+# Editor and operating system files
+.DS_Store
+.idea
+.vscode
+
+# Local runtime and tool files that are not part of the product
+.claude/
+.kiro/
+.kiro-data/
+.mcp.json
+.bashrc
+.bash_profile
+.profile
+.zprofile
+.zshrc
+.gitconfig
+.gitmodules
+.ripgreprc

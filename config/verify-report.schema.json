@@ -1,0 +1,84 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "verify report (schemaVersion 1)",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "generatedAt",
+    "node",
+    "npm",
+    "exitCode",
+    "exitReason",
+    "pinsVerifiedByInstall",
+    "fileListSource",
+    "checks",
+    "summary"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "string", "enum": ["1"] },
+    "generatedAt": { "type": "string" },
+    "node": { "type": "string" },
+    "npm": { "type": ["string", "null"] },
+    "exitCode": { "type": "integer", "enum": [0, 1, 2] },
+    "exitReason": { "type": "string", "enum": ["completed", "timeout", "internal-error"] },
+    "pinsVerifiedByInstall": { "type": "boolean" },
+    "fileListSource": { "type": ["string", "null"], "enum": ["git", "walk", null] },
+    "sourceRevision": { "type": ["string", "null"] },
+    "workingTreeDirty": { "type": ["boolean", "null"] },
+    "approvalConfig": { "type": "object" },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "gating",
+          "command",
+          "exitCode",
+          "startedAt",
+          "durationMs",
+          "findings",
+          "blocker",
+          "manualScript",
+          "notes",
+          "excerpt"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "status": { "type": "string", "enum": ["passed", "failed", "not-run"] },
+          "gating": { "type": "boolean" },
+          "command": { "type": "string" },
+          "exitCode": { "type": ["integer", "null"] },
+          "startedAt": { "type": ["string", "null"] },
+          "durationMs": { "type": ["integer", "null"] },
+          "findings": { "type": ["integer", "null"] },
+          "blocker": {
+            "type": ["object", "null"],
+            "required": ["class", "detail"],
+            "properties": {
+              "class": {
+                "type": "string",
+                "enum": ["environment", "timeout", "not-yet-delivered", "prerequisite"]
+              },
+              "detail": { "type": "string" }
+            }
+          },
+          "manualScript": { "type": ["string", "null"] },
+          "notes": { "type": "array", "items": { "type": "string" } },
+          "excerpt": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["passed", "failed", "notRun", "nonGatingFailures"],
+      "properties": {
+        "passed": { "type": "integer" },
+        "failed": { "type": "integer" },
+        "notRun": { "type": "integer" },
+        "nonGatingFailures": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+node_modules
+dist
+coverage
+reports
+cdk.out
+package-lock.json
+.aidlc
+aidlc-docs
+.claude
+.kiro
+.kiro-data

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StrikeZone</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0b0f14;
+        overflow: hidden;
+      }
+      #game-canvas-host {
+        position: fixed;
+        inset: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="game-canvas-host" data-testid="game-canvas-host"></div>
+    <noscript>StrikeZone needs JavaScript and WebGL2 in a current desktop browser.</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

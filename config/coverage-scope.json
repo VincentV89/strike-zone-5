@@ -1,0 +1,32 @@
+{
+  "excludedSuffixes": [".dom.ts", ".three.ts", ".react.tsx", ".test.ts", ".test.tsx", ".d.ts"],
+  "excludedFiles": ["web/src/main.ts"],
+  "entries": [
+    { "dir": "sim-core", "kind": "core", "status": "planned", "owner": "sim-core" },
+    { "dir": "world-collision", "kind": "core", "status": "planned", "owner": "world-navigation" },
+    { "dir": "navigation", "kind": "core", "status": "planned", "owner": "world-navigation" },
+    { "dir": "maps", "kind": "core", "status": "planned", "owner": "maps" },
+    { "dir": "settings", "kind": "core", "status": "planned", "owner": "session-config" },
+    { "dir": "match-setup", "kind": "core", "status": "planned", "owner": "session-config" },
+    { "dir": "quality-profile", "kind": "core", "status": "planned", "owner": "session-config" },
+    { "dir": "weapons", "kind": "core", "status": "planned", "owner": "weapons-combat" },
+    { "dir": "combat", "kind": "core", "status": "planned", "owner": "weapons-combat" },
+    { "dir": "player", "kind": "core", "status": "planned", "owner": "player" },
+    { "dir": "bot-ai", "kind": "core", "status": "planned", "owner": "bot-ai" },
+    { "dir": "bot-director", "kind": "core", "status": "planned", "owner": "bot-director" },
+    { "dir": "match-stats", "kind": "core", "status": "planned", "owner": "round-engine" },
+    { "dir": "round-engine", "kind": "core", "status": "planned", "owner": "round-engine" },
+    { "dir": "input", "kind": "core", "status": "planned", "owner": "input-platform" },
+    { "dir": "platform-support", "kind": "excluded", "status": "planned", "owner": "input-platform" },
+    { "dir": "assets", "kind": "excluded", "status": "planned", "owner": "procedural-assets" },
+    { "dir": "renderer", "kind": "excluded", "status": "planned", "owner": "renderer" },
+    { "dir": "actor-view", "kind": "excluded", "status": "planned", "owner": "actor-view" },
+    { "dir": "audio", "kind": "excluded", "status": "planned", "owner": "audio" },
+    { "dir": "sz-ui", "kind": "excluded", "status": "planned", "owner": "sz-ui" },
+    { "dir": "hud", "kind": "core", "status": "planned", "owner": "hud" },
+    { "dir": "hud-extra", "kind": "core", "status": "planned", "owner": "hud-extra" },
+    { "dir": "app-flow", "kind": "core", "status": "planned", "owner": "app-flow" },
+    { "dir": "ui-screens", "kind": "excluded", "status": "planned", "owner": "ui-screens" },
+    { "dir": "game-runtime", "kind": "excluded", "status": "planned", "owner": "game-runtime" }
+  ]
+}
