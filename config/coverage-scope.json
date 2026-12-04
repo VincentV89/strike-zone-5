@@ -27,6 +27,7 @@
     { "dir": "hud-extra", "kind": "core", "status": "active", "owner": "hud-extra" },
     { "dir": "app-flow", "kind": "core", "status": "active", "owner": "app-flow" },
     { "dir": "ui-screens", "kind": "excluded", "status": "planned", "owner": "ui-screens" },
-    { "dir": "game-runtime", "kind": "excluded", "status": "planned", "owner": "game-runtime" }
+    { "dir": "game-runtime", "kind": "excluded", "status": "planned", "owner": "game-runtime" },
+    { "dir": "scenario-harness", "kind": "core", "status": "active", "owner": "scenario-harness" }
   ]
 }
