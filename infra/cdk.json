@@ -1,0 +1,4 @@
+{
+  "app": "npx --no-install tsx bin/app.ts",
+  "build": "node ../scripts/cdk-build-hook.mjs"
+}

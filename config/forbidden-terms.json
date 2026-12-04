@@ -1,0 +1,12 @@
+[
+  { "term": "counter-strike" },
+  { "term": "counter strike" },
+  { "term": "counterstrike" },
+  { "term": "cs:go", "wholeWord": true },
+  { "term": "csgo", "wholeWord": true },
+  { "term": "de_dust2" },
+  { "term": "de_inferno" },
+  { "term": "de_mirage" },
+  { "term": "de_nuke" },
+  { "term": "de_train" }
+]

@@ -1,0 +1,17 @@
+{
+  "layers": [
+    { "id": "L0", "dirs": ["sim-core"] },
+    {
+      "id": "L1",
+      "dirs": ["world-collision", "navigation", "maps", "settings", "match-setup", "quality-profile"]
+    },
+    { "id": "L2", "dirs": ["weapons", "combat", "player", "bot-ai", "bot-director"] },
+    { "id": "L3", "dirs": ["match-stats", "round-engine"] },
+    {
+      "id": "L4",
+      "dirs": ["input", "platform-support", "assets", "renderer", "actor-view", "audio"]
+    },
+    { "id": "L5", "dirs": ["sz-ui", "hud", "hud-extra", "app-flow", "ui-screens"] },
+    { "id": "L6", "dirs": ["game-runtime"] }
+  ]
+}
