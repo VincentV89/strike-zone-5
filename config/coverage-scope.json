@@ -18,7 +18,7 @@
     { "dir": "round-engine", "kind": "core", "status": "planned", "owner": "round-engine" },
     { "dir": "input", "kind": "core", "status": "active", "owner": "input-platform" },
     { "dir": "platform-support", "kind": "excluded", "status": "active", "owner": "input-platform" },
-    { "dir": "assets", "kind": "excluded", "status": "planned", "owner": "procedural-assets" },
+    { "dir": "assets", "kind": "excluded", "status": "active", "owner": "procedural-assets" },
     { "dir": "renderer", "kind": "excluded", "status": "planned", "owner": "renderer" },
     { "dir": "actor-view", "kind": "excluded", "status": "planned", "owner": "actor-view" },
     { "dir": "audio", "kind": "excluded", "status": "planned", "owner": "audio" },
