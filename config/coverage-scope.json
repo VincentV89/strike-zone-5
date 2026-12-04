@@ -21,11 +21,11 @@
     { "dir": "assets", "kind": "excluded", "status": "active", "owner": "procedural-assets" },
     { "dir": "renderer", "kind": "excluded", "status": "planned", "owner": "renderer" },
     { "dir": "actor-view", "kind": "excluded", "status": "planned", "owner": "actor-view" },
-    { "dir": "audio", "kind": "excluded", "status": "planned", "owner": "audio" },
+    { "dir": "audio", "kind": "excluded", "status": "active", "owner": "audio" },
     { "dir": "sz-ui", "kind": "excluded", "status": "active", "owner": "sz-ui" },
-    { "dir": "hud", "kind": "core", "status": "planned", "owner": "hud" },
+    { "dir": "hud", "kind": "core", "status": "active", "owner": "hud" },
     { "dir": "hud-extra", "kind": "core", "status": "active", "owner": "hud-extra" },
-    { "dir": "app-flow", "kind": "core", "status": "planned", "owner": "app-flow" },
+    { "dir": "app-flow", "kind": "core", "status": "active", "owner": "app-flow" },
     { "dir": "ui-screens", "kind": "excluded", "status": "planned", "owner": "ui-screens" },
     { "dir": "game-runtime", "kind": "excluded", "status": "planned", "owner": "game-runtime" }
   ]
