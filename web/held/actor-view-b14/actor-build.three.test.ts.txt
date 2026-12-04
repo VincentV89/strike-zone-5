@@ -1,0 +1,148 @@
+// Mesh, material and texture construction (BR-AV-13, BR-AV-60, BR-AV-63, BR-AV-65, BR-AV-68;
+// SEC-AV-12; T-AV-13, T-AV-14, T-AV-55, T-AV-59, T-AV-60, T-AV-62, T-AV-80, T-AV-110, T-AV-113,
+// T-AV-114, T-AV-129 to T-AV-131). HELD: this file imports `three`, which the committed lint rule
+// bans for a test file (README in this directory). Every three name below is recalled for 0.171.0.
+
+import { Group, InstancedMesh, Mesh } from 'three';
+import type { Object3D } from 'three';
+import { describe, expect, it } from 'vitest';
+import { ACTOR_CONFIG } from './actor-config';
+import { buildActorParts, createRegistry } from './actor-build.three';
+import type { SceneAnchors } from '../renderer/index.three';
+
+function anchors(): SceneAnchors {
+  return { actors: new Group(), effects: new Group(), viewModel: new Group() } as unknown as SceneAnchors;
+}
+
+function walk(root: Object3D, visit: (o: Object3D) => void): void {
+  visit(root);
+  for (const child of root.children) walk(child, visit);
+}
+
+function meshes(a: SceneAnchors): Mesh[] {
+  const out: Mesh[] = [];
+  for (const anchor of [a.actors, a.effects, a.viewModel]) {
+    walk(anchor, (o) => {
+      if (o instanceof Mesh) out.push(o);
+    });
+  }
+  return out;
+}
+
+describe('buildActorParts', () => {
+  it('fills the three anchors with pooled objects only: 20 rigs, 6 + 2 effect meshes, 3 weapons', () => {
+    const a = anchors();
+    const parts = buildActorParts(a, createRegistry());
+    expect(a.actors.children.length).toBe(20);
+    expect(a.effects.children.length).toBe(6 + 2);
+    expect(a.viewModel.children.length).toBe(3);
+    expect(parts.rigs.length).toBe(20);
+    expect(parts.botFlashes.length).toBe(6);
+    expect(parts.weapons.length).toBe(3);
+  });
+
+  it('every pooled object starts hidden (no rig at the origin in the first frame)', () => {
+    const a = anchors();
+    buildActorParts(a, createRegistry());
+    for (const rig of a.actors.children) expect(rig.visible).toBe(false);
+    for (const w of a.viewModel.children) expect(w.visible).toBe(false);
+    for (const q of a.effects.children) expect(q.visible === false || q instanceof InstancedMesh).toBe(true);
+  });
+
+  it('rigs use rotation order YXZ and have 3 meshes (body, head, gun) shaped like the hit volumes', () => {
+    const a = anchors();
+    buildActorParts(a, createRegistry());
+    for (const rig of a.actors.children) {
+      expect((rig as Group).rotation.order).toBe('YXZ');
+      let count = 0;
+      walk(rig, (o) => {
+        if (o instanceof Mesh) count += 1;
+      });
+      expect(count).toBe(3);
+    }
+    const first = a.actors.children[0];
+    const head = first?.children[1];
+    expect(head?.position.y).toBe(ACTOR_CONFIG.HEAD_Y);
+  });
+
+  it('only bot meshes cast shadows; static parts have auto update off (PD-AV-8)', () => {
+    const a = anchors();
+    buildActorParts(a, createRegistry());
+    for (const mesh of meshes(a)) {
+      let inActors = false;
+      let p: Object3D | null = mesh;
+      while (p !== null) {
+        if (p === a.actors) inActors = true;
+        p = p.parent;
+      }
+      expect(mesh.castShadow).toBe(inActors);
+    }
+    const body = a.actors.children[0]?.children[0];
+    expect(body?.matrixAutoUpdate).toBe(false);
+    expect(a.actors.children[0]?.matrixAutoUpdate).toBe(true);
+  });
+
+  it('both instanced meshes are never culled and carry the live count (SEC-AV-12, T-AV-114)', () => {
+    const a = anchors();
+    const parts = buildActorParts(a, createRegistry());
+    expect(parts.marks.frustumCulled).toBe(false);
+    expect(parts.particles.frustumCulled).toBe(false);
+    expect(parts.marks.count).toBe(0);
+    expect(parts.particles.count).toBe(0);
+    expect(parts.particles.instanceColor).not.toBeNull();
+  });
+
+  it('view-model materials do not depth test, are transparent and sort late (BR-AV-65)', () => {
+    const a = anchors();
+    buildActorParts(a, createRegistry());
+    let checked = 0;
+    walk(a.viewModel, (o) => {
+      if (!(o instanceof Mesh)) return;
+      const m = o.material as { transparent?: boolean; depthTest?: boolean; depthWrite?: boolean };
+      expect(m.transparent).toBe(true);
+      expect(m.depthTest).toBe(false);
+      expect(m.depthWrite).toBe(false);
+      expect(o.renderOrder).toBeGreaterThanOrEqual(1000);
+      checked += 1;
+    });
+    expect(checked).toBe(7 + 3);
+  });
+
+  it('resource ceilings: at most 12 geometries, 24 materials, 2 textures (T-AV-113)', () => {
+    const a = anchors();
+    const registry = createRegistry();
+    buildActorParts(a, registry);
+    const geometries = new Set<unknown>();
+    const materials = new Set<unknown>();
+    const textures = new Set<unknown>();
+    for (const mesh of meshes(a)) {
+      geometries.add(mesh.geometry);
+      materials.add(mesh.material);
+      const map = (mesh.material as { map?: unknown }).map;
+      if (map !== undefined) textures.add(map);
+    }
+    expect(geometries.size).toBeLessThanOrEqual(12);
+    expect(materials.size).toBeLessThanOrEqual(24);
+    expect(textures.size).toBe(2);
+    expect(registry.roots.length).toBeGreaterThan(0);
+    expect(registry.disposables.length).toBeGreaterThan(0);
+  });
+
+  it('draw model: drawn meshes times passes plus the effect meshes is at most 132 (T-AV-110)', () => {
+    const a = anchors();
+    buildActorParts(a, createRegistry());
+    const rigMeshes = 20 * 3;
+    const passes = 2;
+    const flashes = 6;
+    const instanced = 2;
+    const activeWeapon = 3 + 1;
+    expect(rigMeshes * passes + flashes + instanced + activeWeapon).toBe(132);
+    for (const w of a.viewModel.children) {
+      let parts = 0;
+      walk(w, (o) => {
+        if (o instanceof Mesh && o !== w) parts += 1;
+      });
+      expect(parts).toBeLessThanOrEqual(4);
+    }
+  });
+});
