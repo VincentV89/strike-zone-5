@@ -45,7 +45,13 @@ export function isUnknown(text: string): boolean {
  *   { Ref: "AWS::AccountId" }               -> {AWS::AccountId}
  *   { "Fn::GetAtt": ["Id", "Arn"] }         -> {GetAtt:Id.Arn}
  *   { "Fn::Join": ["", [a, b]] }            -> the parts joined
- * Anything else renders as UNKNOWN_TOKEN.
+ *   { "Fn::Sub": "arn:${AWS::Partition}:x/${Id}" }  -> arn:{AWS::Partition}:x/{Ref:Id}
+ *   { "Fn::Sub": ["${a}/x", { a: value }] }         -> the variable replaced by its rendering
+ *   { "Fn::Select": [1, ["a", "b"]] }       -> b
+ *   { "Fn::Select": [0, { "Fn::Split": [",", "a,b"] }] } -> a
+ * Anything else renders as UNKNOWN_TOKEN (Fn::ImportValue, Fn::FindInMap, Fn::If, Fn::GetAZs and
+ * a Fn::Sub or Fn::Select whose parts cannot be rendered). A checker that needs the value then
+ * reports a violation: an unreadable value is never a pass (DP-1).
  */
 export function normalise(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -60,6 +66,8 @@ export function normalise(value: unknown): string {
   }
   if (key === 'Fn::GetAtt') return normaliseGetAtt(inner);
   if (key === 'Fn::Join') return normaliseJoin(inner);
+  if (key === 'Fn::Sub') return normaliseSub(inner);
+  if (key === 'Fn::Select') return normaliseSelect(inner);
   return UNKNOWN_TOKEN;
 }
 
@@ -89,4 +97,48 @@ export function refTarget(text: string): string | undefined {
 export function getAttTarget(text: string): string | undefined {
   const match = /^\{GetAtt:([^.}]+)\.[^}]+\}$/.exec(text);
   return match ? match[1] : undefined;
+}
+
+/** `${Name}` is a Ref, `${Id.Attr}` a GetAtt, `${AWS::X}` a pseudo parameter, `${!Literal}` a literal. */
+function substituteVariable(name: string, variables: Readonly<Record<string, string>>): string {
+  if (name.startsWith('!')) return `\${${name.slice(1)}}`;
+  if (Object.prototype.hasOwnProperty.call(variables, name)) return variables[name] ?? UNKNOWN_TOKEN;
+  if (name.startsWith('AWS::')) return `{${name}}`;
+  const dot = name.indexOf('.');
+  return dot === -1 ? `{Ref:${name}}` : `{GetAtt:${name}}`;
+}
+
+function normaliseSub(inner: unknown): string {
+  let template: unknown = inner;
+  const variables: Record<string, string> = {};
+  if (Array.isArray(inner)) {
+    if (inner.length !== 2 || !isRecord(inner[1])) return UNKNOWN_TOKEN;
+    template = inner[0];
+    for (const [name, value] of Object.entries(inner[1])) variables[name] = normalise(value);
+  }
+  if (typeof template !== 'string') return UNKNOWN_TOKEN;
+  return template.replace(/\$\{([^}]*)\}/g, (_match, name: string) => substituteVariable(name, variables));
+}
+
+/** A list literal, or a Fn::Split of a renderable string by a literal delimiter. Otherwise undefined. */
+function listOf(value: unknown): readonly string[] | undefined {
+  if (Array.isArray(value)) return value.map((item) => normalise(item));
+  if (isRecord(value) && Object.keys(value).join() === 'Fn::Split') {
+    const split = value['Fn::Split'];
+    if (!Array.isArray(split) || split.length !== 2) return undefined;
+    const [delimiter, source] = split;
+    const text = normalise(source);
+    if (typeof delimiter !== 'string' || delimiter === '' || isUnknown(text)) return undefined;
+    return text.split(delimiter);
+  }
+  return undefined;
+}
+
+function normaliseSelect(inner: unknown): string {
+  if (!Array.isArray(inner) || inner.length !== 2) return UNKNOWN_TOKEN;
+  const [index, list] = inner;
+  const position = typeof index === 'string' && /^\d+$/.test(index) ? Number(index) : index;
+  const items = listOf(list);
+  if (items === undefined || typeof position !== 'number' || !Number.isInteger(position)) return UNKNOWN_TOKEN;
+  return items[position] ?? UNKNOWN_TOKEN;
 }

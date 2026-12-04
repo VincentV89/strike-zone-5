@@ -9,21 +9,24 @@
 // if the recalled logical-id prefixes are wrong. The failure message lists the exact sets for a
 // reviewer. A red `test` row before that step is not a regression and is never an excused merge.
 
-import { Stack, Token } from 'aws-cdk-lib';
-import { Match } from 'aws-cdk-lib/assertions';
+import { App, Stack, Token } from 'aws-cdk-lib';
+import { Match, Template } from 'aws-cdk-lib/assertions';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { evaluateTemplate, formatViolations } from '../lib/evaluate.js';
 import {
   EXPECTED_HELPER_FUNCTIONS,
   HELPER_MODE,
   INVALIDATION_PATHS,
+  NO_PUBLISH_CONTEXT_KEY,
   PRUNE_OLD_FILES,
   SITE_STACK_ID,
   cspString,
   seedStateLine,
 } from '../lib/policy.js';
+import { isNoPublishContext } from '../lib/site-asset-path.js';
+import { createSiteAppParts } from '../lib/strikezone-site-stack.js';
 import { buildFixtureStack, type BuiltStack } from './stack-support.js';
-import { FIXTURE_DIR, removeTempDirs, withEnv } from './support.js';
+import { FIXTURE_DIR, makeTempDir, removeTempDirs, withEnv } from './support.js';
 
 afterAll(removeTempDirs);
 
@@ -178,5 +181,23 @@ describe('stack shape', () => {
 
   it('is built from the committed fixture, which is one small file', () => {
     expect(FIXTURE_DIR.endsWith('site-asset')).toBe(true);
+  });
+});
+
+describe('the entry point builds the App first (review finding 6)', () => {
+  it('reads the no-publish flag through the CDK context API', () => {
+    const withFlag = new App({ context: { [NO_PUBLISH_CONTEXT_KEY]: 'true' } });
+    const withoutFlag = new App();
+    const wrongValue = new App({ context: { [NO_PUBLISH_CONTEXT_KEY]: 'false' } });
+    expect(isNoPublishContext(withFlag.node.tryGetContext(NO_PUBLISH_CONTEXT_KEY))).toBe(true);
+    expect(isNoPublishContext(withoutFlag.node.tryGetContext(NO_PUBLISH_CONTEXT_KEY))).toBe(false);
+    expect(isNoPublishContext(wrongValue.node.tryGetContext(NO_PUBLISH_CONTEXT_KEY))).toBe(false);
+  });
+
+  it('builds the same template in an App that already exists', () => {
+    const existing = new App({ outdir: makeTempDir('sz-existing-app-') });
+    const parts = createSiteAppParts(FIXTURE_DIR, { app: existing });
+    expect(parts.app).toBe(existing);
+    expect(Template.fromStack(parts.stack).toJSON()).toEqual(built.json);
   });
 });

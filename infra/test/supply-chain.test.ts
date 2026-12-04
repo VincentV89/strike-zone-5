@@ -98,8 +98,10 @@ describe('crafted bad manifests are reported', () => {
   });
 
   it('a library pin with no CLI entry fails closed', () => {
-    const newer = withChange((m) => ((m.dependencies as Json)['aws-cdk-lib'] = '2.174.0'));
-    expect(codes(newer)).toContain('CLI_MIN_MISSING');
+    // 9.9.9 can never gain an entry, so a pin bump in policy.ts cannot make this case vacuous.
+    const unlisted = withChange((m) => ((m.dependencies as Json)['aws-cdk-lib'] = '9.9.9'));
+    expect(codes(unlisted)).toContain('CLI_MIN_MISSING');
+    expect(CLI_MIN_FOR_LIBRARY['9.9.9']).toBeUndefined();
   });
 
   it('a CLI older than the minimum for its library pin', () => {

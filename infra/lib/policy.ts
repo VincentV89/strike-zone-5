@@ -9,6 +9,39 @@
 // Approver-owned entries (ACCEPTED_RUNTIME_EXCEPTIONS) start empty. The agent never fills
 // `approvedBy`; a person supplies it (DP-9).
 
+// PIN BUMP (probable before the first merge, not an edge case; review round 1, finding 3)
+//
+// Expected outcome of MS-SITE-PINS for the committed pins (aws-cdk-lib 2.170.0, from late 2024):
+// the helper functions of BucketDeployment and autoDeleteObjects are recalled to run runtimes that
+// are in DEPRECATED_RUNTIMES at the check date 2026-12-04 (a Python 3.9 or an older Node.js
+// runtime), so RUNTIME_DEPRECATED is expected and the pin must move to the newest stable line.
+// Evidence on 2026-12-04 is search snippets only: the CDK docs line was 2.278.0 and
+// autoDeleteObjects was reported to use nodejs22.x there. The Lambda runtimes table could not be
+// fetched, so readOn stays "not-read" and nothing below is observed.
+//
+// Procedure, with the owner of each file. Every pin stays exact. A pin never goes down.
+//   1  Registry machine: `npm view aws-cdk-lib version`, `npm view aws-cdk version`, and the
+//      constructs peer range of the chosen library. Record the commands' date.
+//   2  infra/package.json: exact pins of aws-cdk-lib, constructs, aws-cdk, tsx.   (site-infrastructure,
+//      exact-pin edits only; no other change to this file)
+//   3  `npm install`; commit package-lock.json.                                    (workspace-foundation owns
+//      the lockfile and the install row; the operator commits it inside Bolt B01)
+//   4  This file, CLI_MIN_FOR_LIBRARY: one entry for the new library pin, the minimum CLI read
+//      from the CDK compatibility table (if unreadable, the pinned CLI itself).    (site-infrastructure)
+//   5  This file, the seeds: read each helper function's Runtime, logical-id prefix and the exact
+//      function count from the first synth; read the AWS Lambda runtimes table and set `readOn`
+//      to that day; list each reviewed partial-wildcard action set; confirm the cache policy id
+//      and the template parameters; then set the matching PROVENANCE entries to 'observed'.
+//      (site-infrastructure; a person reviews every IAM set, the agent copies none)
+//   6  config/version-floors.json: only if code needs an API newer than 2.156.0. One line, never
+//      lowered.                                                                   (workspace-foundation)
+//   7  If a runtime is still deprecated with the newest library: stop. That is a blocker for SH-2.
+//      A person may add an ACCEPTED_RUNTIME_EXCEPTIONS entry with approvedBy, an expiry within 90
+//      days and a reason. The agent never writes it.
+//   8  `npm test`, then `npm run verify` after `npm run format`. Delivery notes record the pins,
+//      the observed runtimes, the count and the read date.                        (delivery-docs)
+// No test file needs an edit for a pin bump: the supply-chain test reads the manifest and this map.
+
 export type Provenance = 'seed' | 'observed';
 
 /** ADR-012 option: A `cdk-helpers`, C `bucket-deployment-only`, B `no-helpers` (TSD-SI-15). */
@@ -195,6 +228,31 @@ export const CSP_DIRECTIVES: readonly CspDirective[] = [
   { name: 'base-uri', sources: ["'self'"] },
   { name: 'form-action', sources: ["'none'"] },
   { name: 'frame-ancestors', sources: ["'none'"] },
+];
+
+export interface CspKnownWeakness {
+  readonly directive: string;
+  readonly token: string;
+  readonly reason: string;
+  /** Tracked item that removes it. */
+  readonly trackedItem: string;
+}
+
+/**
+ * Every use of `'unsafe-inline'` in CSP_DIRECTIVES must be listed here (a test enforces it), so a
+ * weakening is visible and a new one fails. The project guardrail dom-ui-no-inline-style-no-canvas-filters
+ * says never to rely on it. The approved SEC-SI-05 lists it for style-src because web/index.html
+ * holds an inline <style> block and R-SI-3 keeps it until a browser run shows it can go.
+ * TI-SI-1 (owner workspace-foundation): move those styles into a linked stylesheet, then drop
+ * `'unsafe-inline'` here, from the exact-value test and from the checker in one change.
+ */
+export const CSP_KNOWN_WEAKNESSES: readonly CspKnownWeakness[] = [
+  {
+    directive: 'style-src',
+    token: "'unsafe-inline'",
+    reason: 'web/index.html holds an inline <style> block (R-SI-3, SEC-SI-05)',
+    trackedItem: 'TI-SI-1',
+  },
 ];
 
 /** Tokens that must never appear in any directive (SEC-SI-05). */

@@ -11,7 +11,7 @@ import {
   type AssetPathErrorCode,
   type EnvView,
   type FsView,
-  parseNoPublishFlag,
+  isNoPublishContext,
   resolveSiteAssetPath,
 } from './site-asset-path.js';
 
@@ -141,15 +141,15 @@ describe('resolveSiteAssetPath: messages (DD-SI-11)', () => {
   });
 });
 
-describe('parseNoPublishFlag', () => {
-  it('reads the context flag as the boolean true or the string "true"', () => {
-    expect(parseNoPublishFlag('{"sz-no-publish":"true"}')).toBe(true);
-    expect(parseNoPublishFlag('{"sz-no-publish":true}')).toBe(true);
+describe('isNoPublishContext (the value of app.node.tryGetContext)', () => {
+  it('accepts the boolean true and the string "true" that `-c key=true` produces', () => {
+    expect(isNoPublishContext(true)).toBe(true);
+    expect(isNoPublishContext('true')).toBe(true);
   });
 
-  it('treats anything else, including unreadable input, as not set (fail closed)', () => {
-    for (const text of [undefined, '', '{', 'null', '[]', '{}', '{"sz-no-publish":"false"}', '{"sz-no-publish":1}', '{"sz-no-publish":"TRUE"}']) {
-      expect(parseNoPublishFlag(text)).toBe(false);
+  it('treats anything else, including undefined, as not set (fail closed)', () => {
+    for (const value of [undefined, null, false, 'false', 'TRUE', ' true', 'true ', '', 1, 0, {}, [], ['true']]) {
+      expect(isNoPublishContext(value)).toBe(false);
     }
   });
 });

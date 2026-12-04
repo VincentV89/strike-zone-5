@@ -226,6 +226,8 @@ describe('verify end to end (fake commands)', () => {
     expect(report.checks.find((c) => c.id === 'cdk-synth').status).toBe('passed');
     expect(seen.env.SZ_SKIP_WEB_BUILD).toBe('1');
     expect(seen.env.SZ_SITE_ASSET_PATH).toBe(join(root, 'infra/test/fixtures/site-asset'));
+    expect(seen.args).toEqual(expect.arrayContaining(['-c', 'sz-no-publish=true']));
+    expect(seen.args.indexOf('-c')).toBe(seen.args.indexOf('sz-no-publish=true') - 1);
     expect(seen.cwd).toBe(join(root, 'infra'));
     expect(existsSync(seen.args[seen.args.indexOf('--output') + 1])).toBe(false);
   });

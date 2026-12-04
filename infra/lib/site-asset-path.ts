@@ -19,7 +19,6 @@
 
 import { isAbsolute, join, resolve } from 'node:path';
 import { NO_PUBLISH_CONTEXT_KEY, SYNTH_FIXTURE_MARKER } from './policy.js';
-import { prop } from './intrinsics.js';
 
 export interface FsView {
   exists(path: string): boolean;
@@ -117,18 +116,11 @@ export function resolveSiteAssetPath(
 }
 
 /**
- * Read the `sz-no-publish` flag from the JSON the CDK CLI passes to the app (the CDK_CONTEXT_JSON
- * variable, recalled and unverified). Anything unreadable counts as "not set", so a broken value
- * can only make the resolver stricter, never more permissive.
+ * Interpret the value of the `sz-no-publish` CDK context key, as returned by
+ * `app.node.tryGetContext(NO_PUBLISH_CONTEXT_KEY)`. The CLI passes `-c key=value` as a string, and
+ * a programmatic caller may pass a boolean. Anything else, including undefined, counts as not set,
+ * so an unexpected value can only make the resolver stricter, never more permissive.
  */
-export function parseNoPublishFlag(contextJson: string | undefined): boolean {
-  if (contextJson === undefined || contextJson === '') return false;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(contextJson);
-  } catch {
-    return false;
-  }
-  const value = prop(parsed, NO_PUBLISH_CONTEXT_KEY);
+export function isNoPublishContext(value: unknown): boolean {
   return value === true || value === 'true';
 }

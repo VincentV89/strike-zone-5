@@ -21,6 +21,8 @@ const RULES: readonly Rule[] = [
   { id: 'NO_ENV_LITERAL', pattern: /\benv\s*:\s*\{/ },
   { id: 'NO_PROCESS_ENV_OUTSIDE_APP', pattern: /\bprocess\.env\b/, exempt: ['bin/app.ts'] },
   { id: 'NO_HAND_WRITTEN_GRANT', pattern: /\bnew\s+(?:iam\.)?PolicyStatement\s*\(|\.addToPolicy\s*\(|\.addToRolePolicy\s*\(/ },
+  // The no-publish flag is read through app.node.tryGetContext, never by parsing the CLI's JSON.
+  { id: 'NO_CONTEXT_JSON_PARSE', pattern: /\bCDK_CONTEXT_JSON\b/ },
   { id: 'NO_NONDETERMINISM', pattern: /\bDate\.now\s*\(|\bMath\.random\s*\(|\bnew\s+Date\s*\(\s*\)/ },
 ];
 
@@ -101,6 +103,14 @@ describe('source hygiene scan: the product code is clean', () => {
     const app = readFileSync(join(INFRA_DIR, 'bin', 'app.ts'), 'utf8');
     expect(/\bprocess\.env\b/.test(stripComments(app))).toBe(true);
   });
+
+  it('reads only the two seam variables, and the no-publish flag through tryGetContext', () => {
+    const app = stripComments(readFileSync(join(INFRA_DIR, 'bin', 'app.ts'), 'utf8'));
+    const reads = [...app.matchAll(/process\.env\.([A-Z_]+)/g)].map((m) => m[1]).sort();
+    expect(reads).toEqual(['SZ_SITE_ASSET_PATH', 'SZ_SKIP_WEB_BUILD']);
+    expect(app).toContain('tryGetContext');
+    expect(/process\.env\s*[,)]/.test(app)).toBe(false);
+  });
 });
 
 describe('source hygiene scan: each rule fires on a crafted source (DP-3)', () => {
@@ -110,6 +120,7 @@ describe('source hygiene scan: each rule fires on a crafted source (DP-3)', () =
     ['NO_PROCESS_ENV_OUTSIDE_APP', 'const x = process.env.HOME;'],
     ['NO_HAND_WRITTEN_GRANT', 'role.addToPolicy(new iam.PolicyStatement({ actions: ["s3:*"] }));'],
     ['NO_HAND_WRITTEN_GRANT', 'fn.addToRolePolicy(statement);'],
+    ['NO_CONTEXT_JSON_PARSE', 'const raw = JSON.parse(CDK_CONTEXT_' + 'JSON);'],
     ['NO_NONDETERMINISM', 'const stamp = Date.now();'],
     ['NO_NONDETERMINISM', 'const r = Math.random();'],
   ];

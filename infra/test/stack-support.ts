@@ -12,9 +12,13 @@ export interface BuiltStack extends SiteAppParts {
   readonly json: Record<string, unknown>;
 }
 
-export function buildFixtureStack(): BuiltStack {
+export function buildStackFrom(siteAssetPath: string): BuiltStack {
   const outdir = makeTempDir('sz-cdk-out-');
-  const parts = createSiteAppParts(FIXTURE_DIR, { outdir });
+  const parts = createSiteAppParts(siteAssetPath, { outdir });
   const template = Template.fromStack(parts.stack);
   return { ...parts, outdir, template, json: template.toJSON() as Record<string, unknown> };
+}
+
+export function buildFixtureStack(): BuiltStack {
+  return buildStackFrom(FIXTURE_DIR);
 }

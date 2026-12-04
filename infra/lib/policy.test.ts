@@ -4,6 +4,7 @@ import {
   ALLOWED_RESOURCE_TYPES,
   CLI_MIN_FOR_LIBRARY,
   CSP_DIRECTIVES,
+  CSP_KNOWN_WEAKNESSES,
   DEPRECATED_RUNTIMES,
   EXPECTED_HELPER_FUNCTIONS,
   HELPER_MODE,
@@ -67,6 +68,37 @@ describe('policy constants', () => {
       expect(entry.approvedBy.trim()).not.toBe('');
       expect(entry.reason.trim()).not.toBe('');
     }
+  });
+});
+
+describe('CSP weaknesses are visible (review finding 4)', () => {
+  const sourcesOf = (name: string) => CSP_DIRECTIVES.find((d) => d.name === name)?.sources;
+
+  it("pins the exact style-src value, so any further weakening or a silent removal is a test change", () => {
+    expect(sourcesOf('style-src')).toEqual(["'self'", "'unsafe-inline'"]);
+  });
+
+  it("allows 'unsafe-inline' in style-src only: script-src and every other directive stay strict", () => {
+    const withInline = CSP_DIRECTIVES.filter((d) => d.sources.includes("'unsafe-inline'")).map((d) => d.name);
+    expect(withInline).toEqual(['style-src']);
+    expect(sourcesOf('script-src')).toEqual(["'self'"]);
+    expect(sourcesOf('default-src')).toEqual(["'self'"]);
+  });
+
+  it('lists every use of unsafe-inline as a known weakness with a tracked item', () => {
+    const used = CSP_DIRECTIVES.flatMap((d) => d.sources.filter((s) => s === "'unsafe-inline'").map(() => d.name));
+    expect(CSP_KNOWN_WEAKNESSES.map((w) => w.directive).sort()).toEqual(used.sort());
+    for (const weakness of CSP_KNOWN_WEAKNESSES) {
+      expect(weakness.trackedItem).toMatch(/^TI-SI-\d+$/);
+      expect(sourcesOf(weakness.directive)).toContain(weakness.token);
+      expect(weakness.reason.trim()).not.toBe('');
+    }
+  });
+
+  it('would catch a new unlisted weakening (crafted directive list)', () => {
+    const crafted = [...CSP_DIRECTIVES, { name: 'script-src-elem', sources: ["'unsafe-inline'"] }];
+    const used = crafted.flatMap((d) => d.sources.filter((s) => s === "'unsafe-inline'").map(() => d.name));
+    expect(CSP_KNOWN_WEAKNESSES.map((w) => w.directive).sort()).not.toEqual(used.sort());
   });
 });
 

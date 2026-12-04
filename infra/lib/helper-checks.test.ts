@@ -242,6 +242,36 @@ describe('checkIam (SEC-SI-08)', () => {
     expect(codes(checkIam, t)).toContain('IAM_MANAGED_POLICY_UNEXPECTED');
   });
 
+  describe('an unreadable Action or Resource is a violation, never a pass (review finding 5)', () => {
+    const unreadable = { 'Fn::ImportValue': 'elsewhere' };
+    it.each([
+      ['a Resource that is an unknown intrinsic', (t: Json) => deploy(t).push({ Action: 's3:GetObject', Effect: 'Allow', Resource: unreadable })],
+      ['a Resource list holding one unknown intrinsic', (t: Json) => deploy(t).push({ Action: 's3:GetObject', Effect: 'Allow', Resource: ['arn:x', unreadable] })],
+      ['an Action that is an unknown intrinsic', (t: Json) => deploy(t).push({ Action: unreadable, Effect: 'Allow', Resource: 'arn:x' })],
+      ['a Sub that cannot be rendered', (t: Json) => deploy(t).push({ Action: 's3:GetObject', Effect: 'Allow', Resource: { 'Fn::Sub': ['${v}', { v: unreadable }] } })],
+    ])('reports %s', (_name, mutate) => {
+      expect(codes(checkIam, broken(mutate))).toContain('IAM_VALUE_UNREADABLE');
+    });
+
+    it('reports it in a bucket policy Allow statement too', () => {
+      const t = broken((x) => {
+        const statements = ((properties(x, 'SiteBucketPolicy').PolicyDocument as Json).Statement as Json[]);
+        (statements[1] as Json).Resource = unreadable;
+      });
+      expect(codes(checkIam, t)).toContain('IAM_VALUE_UNREADABLE');
+    });
+
+    it('renders a Sub resource, so the statement is checked instead of rejected', () => {
+      const t = broken((x) => deploy(x).push({ Action: 's3:GetObject', Effect: 'Allow', Resource: { 'Fn::Sub': 'arn:${AWS::Partition}:s3:::${SiteBucket}/*' } }));
+      expect(codes(checkIam, t)).toEqual([]);
+    });
+
+    it('still ignores an unreadable Deny statement (a Deny cannot widen access)', () => {
+      const t = broken((x) => deploy(x).push({ Action: unreadable, Effect: 'Deny', Resource: unreadable }));
+      expect(codes(checkIam, t)).toEqual([]);
+    });
+  });
+
   it('checks inline role policies too', () => {
     const t = broken((x) => (properties(x, 'DeployRole').Policies = [{ PolicyName: 'p', PolicyDocument: { Statement: [{ Action: 's3:*', Effect: 'Allow', Resource: 'x' }] } }]));
     expect(codes(checkIam, t)).toContain('IAM_ACTION_STAR');

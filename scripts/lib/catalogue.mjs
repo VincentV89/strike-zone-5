@@ -90,7 +90,9 @@ export const CATALOGUE = Object.freeze([
     gating: true,
     prerequisites: ['install'],
     kind: 'command',
-    commands: [{ file: 'npx', args: [...NO_UPDATE, 'cdk', 'synth', '--quiet'], cwd: 'infra' }],
+    // -c sz-no-publish=true tells the app that this run publishes nothing, which is the only way it
+    // accepts the synth fixture (infra/lib/site-asset-path.ts, DA-SI-15). A deploy never sets it.
+    commands: [{ file: 'npx', args: [...NO_UPDATE, 'cdk', 'synth', '--quiet', '-c', 'sz-no-publish=true'], cwd: 'infra' }],
     timeout: local('SZ_VERIFY_TIMEOUT_CDK_SYNTH_S', 300),
   },
   { id: 'licence-list', item: 'SEC-WF-07', gating: false, prerequisites: ['install', 'lockfile'], kind: 'in-process', timeout: scan },

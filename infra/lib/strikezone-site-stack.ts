@@ -112,6 +112,11 @@ export class StrikeZoneSiteStack extends Stack {
 export interface SiteAppOptions {
   /** Output directory of the synthesized assembly. Tests pass a temporary directory. */
   readonly outdir?: string;
+  /**
+   * An App that already exists. bin/app.ts creates the App first so it can read the context flag
+   * through `tryGetContext`, then hands it here. Do not combine with `outdir`.
+   */
+  readonly app?: App;
 }
 
 export interface SiteAppParts {
@@ -122,7 +127,7 @@ export interface SiteAppParts {
 
 /** App, stack, tags and aspect, returned as parts so tests can read the aspect statistics. */
 export function createSiteAppParts(siteAssetPath: string, options: SiteAppOptions = {}): SiteAppParts {
-  const app = new App(options.outdir === undefined ? {} : { outdir: options.outdir });
+  const app = options.app ?? new App(options.outdir === undefined ? {} : { outdir: options.outdir });
   const stack = new StrikeZoneSiteStack(app, SITE_STACK_ID, { siteAssetPath });
   for (const [key, value] of Object.entries(TAGS)) Tags.of(app).add(key, value);
   const aspect = new SiteComplianceAspect(HELPER_MODE);

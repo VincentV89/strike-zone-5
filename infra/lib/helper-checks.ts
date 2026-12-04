@@ -1,7 +1,7 @@
 // Pure checkers for the deploy-time helper functions, their logs, removal and IAM
 // (security-design 5.5 and 5.6, SEC-SI-07 to SEC-SI-09). Same contract as template-checks.ts.
 
-import { asArray, dig, getAttTarget, isRecord, normalise, prop, refTarget } from './intrinsics.js';
+import { asArray, dig, getAttTarget, isRecord, isUnknown, normalise, prop, refTarget } from './intrinsics.js';
 import {
   type CheckContext,
   type TemplateChecker,
@@ -204,6 +204,10 @@ function checkAllowStatement(
     return;
   }
   const actions = actionsOf(statement);
+  if (actions.some(isUnknown) || resourcesOfStatement(statement).some(isUnknown)) {
+    add('IAM_VALUE_UNREADABLE', owner, 'an Action or Resource holds an intrinsic the checker cannot render');
+    return;
+  }
   const star = actions.filter((a) => a === '*' || a.endsWith(':*'));
   if (star.length > 0) add('IAM_ACTION_STAR', owner, `action "${star[0] ?? ''}" is a full wildcard`);
   const partial = actions.some((a) => a.includes('*') && !star.includes(a));
