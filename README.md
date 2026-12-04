@@ -44,7 +44,7 @@ Time limits can be overridden with `SZ_VERIFY_TIMEOUT_<ROW>_S` (10 to 3600 secon
 
 ## Test-only variables for the CDK build
 
-`SZ_SKIP_WEB_BUILD=1` and `SZ_SITE_ASSET_PATH=<dir>` let `verify` synthesize the stack without building the web app. They must be set together. The build hook refuses either one alone, so a stale shell variable cannot publish the wrong folder. A real `cdk deploy --all` sets neither and builds `web/dist` first.
+`SZ_SKIP_WEB_BUILD=1` and `SZ_SITE_ASSET_PATH=<dir>` let `verify` synthesize the stack without building the web app. They must be set together. The build hook refuses either one alone. The stack app also accepts the synth fixture folder only when the run carries the CDK context flag `-c sz-no-publish=true`, which `verify` (row `cdk-synth`) and a teardown pass and a deploy never does. So neither a single stale variable nor a stale pair can publish the fixture. A real `cdk deploy --all` sets neither variable and builds `web/dist` first.
 
 ## Adding a unit
 
@@ -60,5 +60,5 @@ Core files must not use `three`, `react`, DOM globals, `Math.random`, `Date.now`
 
 ## Manual scripts
 
-- `MS-VERIFY-INSTALL`: on a machine that can reach the npm registry, run `npm install` once to create `package-lock.json`, commit it, run `npm run format`, then run `npm run verify` and record the result. This is the first real test of the pinned versions.
+- `MS-VERIFY-INSTALL`: on a machine that can reach the npm registry, run `npm install` once to create `package-lock.json`, commit it, run `npm run format`, then run `npm run verify` and record the result. This is the first real test of the pinned versions. Then run `MS-SITE-PINS` (see the site-infrastructure notes) before the first merge-gate `npm run verify`: it replaces the provisional CDK pins and the seed values in `infra/lib/policy.ts` with observed ones.
 - `MS-SKELETON-1`: run `npm run dev --workspace web`, open the printed address in a desktop browser with WebGL2, and confirm a dark, empty full-window canvas with no console error. Not run in the build environment (no browser or GPU).

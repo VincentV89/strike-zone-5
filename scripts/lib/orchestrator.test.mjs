@@ -18,17 +18,15 @@ function skeleton({ lock = false } = {}) {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     cpSync(join(REAL, rel), join(root, rel), { recursive: true });
   }
-  // A directory whose coverage-scope row is active holds product source, so the fixture gives it
-  // one file. Every other directory is still only a placeholder.
-  const activeDirs = new Set(
-    JSON.parse(readFileSync(join(REAL, 'config/coverage-scope.json'), 'utf8'))
-      .entries.filter((e) => e.status === 'active')
-      .map((e) => e.dir),
-  );
+  // A planned feature directory holds a .gitkeep. An active one must hold a product source file,
+  // or scope-consistency reports active-without-source (TSD-08). The copied coverage-scope.json
+  // is the real one, so units that have landed code are active here too.
+  const scope = JSON.parse(readFileSync(join(REAL, 'config/coverage-scope.json'), 'utf8'));
+  const active = new Set(scope.entries.filter((e) => e.status === 'active').map((e) => e.dir));
   for (const dir of JSON.parse(readFileSync(join(REAL, 'config/layers.json'), 'utf8')).layers.flatMap((l) => l.dirs)) {
     mkdirSync(join(root, 'web/src', dir), { recursive: true });
-    writeFileSync(join(root, 'web/src', dir, '.gitkeep'), '');
-    if (activeDirs.has(dir)) writeFileSync(join(root, 'web/src', dir, 'index.ts'), 'export {};\n');
+    if (active.has(dir)) writeFileSync(join(root, 'web/src', dir, 'index.ts'), 'export {};\n');
+    else writeFileSync(join(root, 'web/src', dir, '.gitkeep'), '');
   }
   if (lock) {
     const packages = { '': {} };
@@ -234,6 +232,8 @@ describe('verify end to end (fake commands)', () => {
     expect(report.checks.find((c) => c.id === 'cdk-synth').status).toBe('passed');
     expect(seen.env.SZ_SKIP_WEB_BUILD).toBe('1');
     expect(seen.env.SZ_SITE_ASSET_PATH).toBe(join(root, 'infra/test/fixtures/site-asset'));
+    expect(seen.args).toEqual(expect.arrayContaining(['-c', 'sz-no-publish=true']));
+    expect(seen.args.indexOf('-c')).toBe(seen.args.indexOf('sz-no-publish=true') - 1);
     expect(seen.cwd).toBe(join(root, 'infra'));
     expect(existsSync(seen.args[seen.args.indexOf('--output') + 1])).toBe(false);
   });
