@@ -18,9 +18,16 @@ function skeleton({ lock = false } = {}) {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     cpSync(join(REAL, rel), join(root, rel), { recursive: true });
   }
+  // An active coverage-scope row needs product source (scope-consistency), so a directory that a
+  // unit has flipped to active gets an index.ts; every other directory keeps only .gitkeep.
+  const active = new Set(
+    JSON.parse(readFileSync(join(REAL, 'config/coverage-scope.json'), 'utf8'))
+      .entries.filter((e) => e.status === 'active')
+      .map((e) => e.dir),
+  );
   for (const dir of JSON.parse(readFileSync(join(REAL, 'config/layers.json'), 'utf8')).layers.flatMap((l) => l.dirs)) {
     mkdirSync(join(root, 'web/src', dir), { recursive: true });
-    writeFileSync(join(root, 'web/src', dir, '.gitkeep'), '');
+    writeFileSync(join(root, 'web/src', dir, active.has(dir) ? 'index.ts' : '.gitkeep'), active.has(dir) ? 'export {};\n' : '');
   }
   if (lock) {
     const packages = { '': {} };

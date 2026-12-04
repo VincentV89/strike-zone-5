@@ -22,7 +22,7 @@
     { "dir": "renderer", "kind": "excluded", "status": "planned", "owner": "renderer" },
     { "dir": "actor-view", "kind": "excluded", "status": "planned", "owner": "actor-view" },
     { "dir": "audio", "kind": "excluded", "status": "planned", "owner": "audio" },
-    { "dir": "sz-ui", "kind": "excluded", "status": "planned", "owner": "sz-ui" },
+    { "dir": "sz-ui", "kind": "excluded", "status": "active", "owner": "sz-ui" },
     { "dir": "hud", "kind": "core", "status": "planned", "owner": "hud" },
     { "dir": "hud-extra", "kind": "core", "status": "planned", "owner": "hud-extra" },
     { "dir": "app-flow", "kind": "core", "status": "planned", "owner": "app-flow" },
