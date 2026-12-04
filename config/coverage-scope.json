@@ -24,7 +24,7 @@
     { "dir": "audio", "kind": "excluded", "status": "planned", "owner": "audio" },
     { "dir": "sz-ui", "kind": "excluded", "status": "active", "owner": "sz-ui" },
     { "dir": "hud", "kind": "core", "status": "planned", "owner": "hud" },
-    { "dir": "hud-extra", "kind": "core", "status": "planned", "owner": "hud-extra" },
+    { "dir": "hud-extra", "kind": "core", "status": "active", "owner": "hud-extra" },
     { "dir": "app-flow", "kind": "core", "status": "planned", "owner": "app-flow" },
     { "dir": "ui-screens", "kind": "excluded", "status": "planned", "owner": "ui-screens" },
     { "dir": "game-runtime", "kind": "excluded", "status": "planned", "owner": "game-runtime" }
