@@ -1,0 +1,88 @@
+/*
+ * SZ UI design tokens: the single source of every colour, size and timing (SZ-D-01).
+ * Values come from design-system-mapping section 2; eleven entries are additions listed in
+ * business-logic-model-sz-ui section 5. tokens.ts parses this file for tests and tooling only.
+ * Only a :root rule and one reduced-motion block are allowed (LG-SZ-01). System font stack, no
+ * web font and no network reference (req-privacy).
+ */
+:root {
+  /* Colour: surfaces */
+  --sz-bg: #0E1319;
+  --sz-panel: #18202A;
+  --sz-raised: #222D3A;
+  --sz-selected-bg: #33290A;
+  --sz-notice-bg: #3A2A14;
+  --sz-error-bg: #3A1A1E;
+  --sz-disabled-bg: #121820;
+  --sz-hud-plate: rgba(8, 12, 16, 0.82);
+  --sz-scrim: rgba(5, 8, 12, 0.74);
+
+  /* Colour: text */
+  --sz-text: #F2F5F8;
+  --sz-text-2: #B4C0CC;
+  --sz-text-muted: #9AA8B7;
+  --sz-warning: #FFD166;
+  --sz-danger: #FF8A80;
+  --sz-danger-hover: #FF938A;
+  --sz-success: #6EE7A0;
+
+  /* Colour: accent, focus and lines */
+  --sz-accent: #FFB000;
+  --sz-accent-text: #14100A;
+  --sz-accent-hover: #FFB614;
+  --sz-accent-active: #EBA200;
+  --sz-focus: #5CC8FF;
+  --sz-line: #8392A3;
+  --sz-line-hover: #8D9BAA;
+
+  /* Type */
+  --sz-font: system-ui, "Segoe UI", Arial, sans-serif;
+  --sz-fs-label: 0.875rem;
+  --sz-fs-body: clamp(1rem, 0.95rem + 0.2vw, 1.125rem);
+  --sz-fs-h2: clamp(1.5rem, 1.4rem + 0.4vw, 1.75rem);
+  --sz-fs-h1: clamp(1.75rem, 1.6rem + 0.5vw, 2rem);
+  --sz-fs-result: clamp(3.5rem, 3.2rem + 1vw, 4rem);
+  --sz-fs-hud: clamp(1.875rem, 1.8rem + 0.3vw, 2rem);
+  --sz-fs-countdown: 12.5rem;
+  --sz-fw-regular: 400;
+  --sz-fw-semi: 600;
+  --sz-fw-bold: 700;
+  --sz-fw-black: 800;
+
+  /* Space and shape */
+  --sz-s1: 4px;
+  --sz-s2: 8px;
+  --sz-s3: 16px;
+  --sz-s4: 24px;
+  --sz-s5: 32px;
+  --sz-s6: 48px;
+  --sz-r-control: 6px;
+  --sz-r-plate: 8px;
+  --sz-r-panel: 12px;
+  --sz-target: 44px;
+  --sz-focus-width: 3px;
+  --sz-focus-offset: 3px;
+
+  /* Layers: a native modal dialog uses the browser top layer, so dialog and scrim apply to non-modal use only */
+  --sz-z-canvas: 0;
+  --sz-z-hud: 10;
+  --sz-z-scrim: 20;
+  --sz-z-dialog: 30;
+  --sz-z-banner: 40;
+
+  /* Motion */
+  --sz-t-fast: 120ms;
+  --sz-t: 200ms;
+  --sz-ease: ease-out;
+
+  /* Breakpoints: informational, media queries cannot read custom properties (CSS-8 keeps them equal) */
+  --sz-bp-medium: 768px;
+  --sz-bp-large: 1280px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --sz-t: 0ms;
+    --sz-t-fast: 0ms;
+  }
+}
