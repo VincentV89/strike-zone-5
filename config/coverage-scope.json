@@ -2,7 +2,7 @@
   "excludedSuffixes": [".dom.ts", ".three.ts", ".react.tsx", ".test.ts", ".test.tsx", ".d.ts"],
   "excludedFiles": ["web/src/main.ts"],
   "entries": [
-    { "dir": "sim-core", "kind": "core", "status": "planned", "owner": "sim-core" },
+    { "dir": "sim-core", "kind": "core", "status": "active", "owner": "sim-core" },
     { "dir": "world-collision", "kind": "core", "status": "planned", "owner": "world-navigation" },
     { "dir": "navigation", "kind": "core", "status": "planned", "owner": "world-navigation" },
     { "dir": "maps", "kind": "core", "status": "planned", "owner": "maps" },

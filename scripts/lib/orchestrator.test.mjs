@@ -18,9 +18,17 @@ function skeleton({ lock = false } = {}) {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     cpSync(join(REAL, rel), join(root, rel), { recursive: true });
   }
+  // A directory whose coverage-scope row is active holds product source, so the fixture gives it
+  // one file. Every other directory is still only a placeholder.
+  const activeDirs = new Set(
+    JSON.parse(readFileSync(join(REAL, 'config/coverage-scope.json'), 'utf8'))
+      .entries.filter((e) => e.status === 'active')
+      .map((e) => e.dir),
+  );
   for (const dir of JSON.parse(readFileSync(join(REAL, 'config/layers.json'), 'utf8')).layers.flatMap((l) => l.dirs)) {
     mkdirSync(join(root, 'web/src', dir), { recursive: true });
     writeFileSync(join(root, 'web/src', dir, '.gitkeep'), '');
+    if (activeDirs.has(dir)) writeFileSync(join(root, 'web/src', dir, 'index.ts'), 'export {};\n');
   }
   if (lock) {
     const packages = { '': {} };
