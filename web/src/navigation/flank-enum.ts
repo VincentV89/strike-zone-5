@@ -16,7 +16,7 @@ export interface EnumInput {
   readonly start: number;
   readonly goal: number;
   /** Shortest distance from every node to the goal. Infinity when unreachable. */
-  readonly distToGoal: readonly number[];
+  readonly distToGoal: ArrayLike<number>;
   /** Longest route accepted (m). */
   readonly maxLength: number;
   /** Final test of a complete route. */

@@ -346,6 +346,8 @@ export function moveCapsule(
   if (c1.clampedY) vy = 0;
   const supported = hasSupport(world, candidates, x, y, z, r) || y <= bounds.min.y + eps;
   const grounded = vy <= 0 && supported;
-  const [ox, oy, oz] = [finiteOrZero(vx), finiteOrZero(vy), finiteOrZero(vz)];
-  return freezeResult(x, y, z, ox, oy, oz, grounded, hitWall);
+  const outX = finiteOrZero(vx);
+  const outY = finiteOrZero(vy);
+  const outZ = finiteOrZero(vz);
+  return freezeResult(x, y, z, outX, outY, outZ, grounded, hitWall);
 }

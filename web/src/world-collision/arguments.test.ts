@@ -51,6 +51,7 @@ const AXES: readonly ('x' | 'y' | 'z')[] = ['x', 'y', 'z'];
 
 describe('A rows: coordinates (T-WN-55)', () => {
   it('moveCapsule.pos, raycast.origin, hasLineOfSight, isCapsuleClear, sweepCapsule, groundHeight', () => {
+    const before = cells;
     for (const axis of AXES) {
       for (const bad of BAD_COORDINATE) {
         const p = withAxis(axis, bad);
@@ -74,7 +75,8 @@ describe('A rows: coordinates (T-WN-55)', () => {
         mustPass('groundHeight.pos ' + label, () => groundHeight(WORLD, p, SHAPE, 0.4, 0.4));
       }
     }
-    expect(cells).toBe(234);
+    // 3 axes x (6 bad x 8 functions + 6 good x 5 functions) = 234 assertions.
+    expect(cells - before).toBe(234);
   });
 });
 

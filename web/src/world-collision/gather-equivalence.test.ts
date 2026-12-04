@@ -96,14 +96,15 @@ function naiveClear(solids: readonly Aabb[], p: Vec3, shape: Capsule): boolean {
 }
 
 describe('gather equivalence against a naive oracle (T-WN-43)', () => {
-  const solids = randomSolids(11, 60);
+  // 300 solids: the floor and 299 seeded random boxes (T-WN-43).
+  const solids = randomSolids(11, 299);
   const world = createCollisionWorld(solids, BOUNDS);
 
   it('raycast gives the nearest hit and the lowest index, as a scan of every solid does', () => {
     const rng = createRng(99);
     let hits = 0;
     let misses = 0;
-    for (let i = 0; i < 400; i += 1) {
+    for (let i = 0; i < 2000; i += 1) {
       const o = v(rng.next() * 60 - 30, 0.5 + rng.next() * 3, rng.next() * 60 - 30);
       const d = v(rng.next() - 0.5, (rng.next() - 0.5) * 0.4, rng.next() - 0.5);
       if (d.x === 0 && d.y === 0 && d.z === 0) continue;
@@ -119,7 +120,7 @@ describe('gather equivalence against a naive oracle (T-WN-43)', () => {
         hits += 1;
       }
     }
-    expect(hits).toBeGreaterThan(50);
+    expect(hits).toBeGreaterThan(300);
     expect(misses).toBeGreaterThan(10);
   });
 
@@ -127,15 +128,15 @@ describe('gather equivalence against a naive oracle (T-WN-43)', () => {
     const rng = createRng(3);
     let clear = 0;
     let blocked = 0;
-    for (let i = 0; i < 600; i += 1) {
+    for (let i = 0; i < 2000; i += 1) {
       const p = v(rng.next() * 76 - 38, rng.next() < 0.7 ? 0 : rng.next() * 3, rng.next() * 76 - 38);
       const got = isCapsuleClear(world, p, SHAPE);
       expect(got).toBe(naiveClear(solids, p, SHAPE));
       if (got) clear += 1;
       else blocked += 1;
     }
-    expect(clear).toBeGreaterThan(50);
-    expect(blocked).toBeGreaterThan(20);
+    expect(clear).toBeGreaterThan(20);
+    expect(blocked).toBeGreaterThan(200);
   });
 });
 
@@ -173,5 +174,55 @@ describe('solids far from every query change no result (T-WN-43)', () => {
     expect(rays).toBeGreaterThan(30);
     expect(sweeps).toBeGreaterThan(30);
     expect(grounded).toBeGreaterThan(50);
+  });
+});
+
+describe('boundary-ray grid against the in-test oracle (T-WN-50)', () => {
+  const unit = box(0, 0, 0, 1, 1, 1);
+  const abutting = [box(0, 0, 0, 1, 1, 1), box(1, 0, 0, 2, 1, 1)];
+
+  function grid(solids: readonly Aabb[]): { rays: number; hits: number; zeroComponent: number; seams: number } {
+    const w = createCollisionWorld(solids, BOUNDS);
+    let rays = 0;
+    let hits = 0;
+    let zeroComponent = 0;
+    let seams = 0;
+    // Origins on a grid of quarter metres around the boxes, including the faces and the seam plane.
+    for (let ix = -4; ix <= 12; ix += 1) {
+      for (let iy = -4; iy <= 8; iy += 1) {
+        for (let iz = -4; iz <= 8; iz += 1) {
+          const o = v(ix / 4, iy / 4, iz / 4);
+          for (const d of [v(1, 0, 0), v(-1, 0, 0), v(0, 1, 0), v(0, -1, 0), v(0, 0, 1), v(0, 0, -1), v(1, 1, 0), v(-1, 0, 1), v(1, 1, 1), v(-2, -1, 1)]) {
+            const got = raycast(w, o, d, 50);
+            const want = naiveRay(solids, o, d);
+            const wantInRange = want !== null && want.distance <= 50 ? want : null;
+            rays += 1;
+            if (d.x === 0 || d.y === 0 || d.z === 0) zeroComponent += 1;
+            if (wantInRange === null) {
+              expect(got, JSON.stringify([o, d])).toBeNull();
+            } else {
+              hits += 1;
+              expect(got?.solidIndex, JSON.stringify([o, d])).toBe(wantInRange.index);
+              expect(got?.distance).toBeCloseTo(wantInRange.distance, 9);
+              if (o.x === 1 && solids.length === 2) seams += 1;
+            }
+          }
+        }
+      }
+    }
+    return { rays, hits, zeroComponent, seams };
+  }
+
+  it('one box: every ray agrees with the oracle, with positive hit and zero-component counts', () => {
+    const out = grid([unit]);
+    expect(out.rays).toBe(17 * 13 * 13 * 10);
+    expect(out.hits).toBeGreaterThan(2000);
+    expect(out.zeroComponent).toBeGreaterThan(10000);
+  });
+
+  it('two abutting boxes: rays on and through the seam plane are blocked, as the oracle says', () => {
+    const out = grid(abutting);
+    expect(out.hits).toBeGreaterThan(3000);
+    expect(out.seams).toBeGreaterThan(300);
   });
 });

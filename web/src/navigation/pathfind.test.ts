@@ -6,7 +6,7 @@ import type { Aabb, Vec3 } from '../sim-core/index';
 import { createRng, distance } from '../sim-core/index';
 import { COLLISION_CONFIG, createCollisionWorld } from '../world-collision/index';
 import { readGraph } from './graph';
-import type { NavBuildOptions, NavNode } from './index';
+import type { NavBuildOptions, NavNode, NavPath } from './index';
 import { buildNavGraph, findPath, isConnected } from './index';
 import { NAV_CONFIG } from './nav-config';
 import { heapPop, heapPush, searchRoute } from './pathfind';
@@ -37,38 +37,40 @@ const graph = buildNavGraph(roomPoints.map(([x, z], i) => node(i, x, 0, z)), wor
 describe('findPath: shape of the result (BR-WN-P3, IV-WN-9)', () => {
   const from = v(-8, 0, 0);
   const to = v(8, 0, 0);
-  const path = findPath(graph, from, to);
+  const found = findPath(graph, from, to);
+  // The first test asserts that the path exists, so the later tests may read it directly.
+  const path = found as NavPath;
 
   it('goes from the left room to the right room through a door', () => {
-    expect(path).not.toBeNull();
-    expect(path?.nodes[0]).toBe(1);
-    expect(path?.nodes[path.nodes.length - 1]).toBe(6);
-    expect(path?.nodes.some((n) => n === 3 || n === 4)).toBe(true);
+    expect(found).not.toBeNull();
+    expect(path.nodes[0]).toBe(1);
+    expect(path.nodes[path.nodes.length - 1]).toBe(6);
+    expect(path.nodes.some((n) => n === 3 || n === 4)).toBe(true);
   });
 
   it('starts with a copy of from, ends with a copy of to, and holds node positions between', () => {
-    expect(path?.waypoints.length).toBe((path?.nodes.length ?? 0) + 2);
-    expect(path?.waypoints[0]).toEqual(from);
-    expect(path?.waypoints[0]).not.toBe(from);
-    expect(path?.waypoints[path.waypoints.length - 1]).toEqual(to);
-    expect(path?.waypoints[path.waypoints.length - 1]).not.toBe(to);
-    path?.nodes.forEach((id, i) => expect(path.waypoints[i + 1]).toBe(graph.nodes[id]?.pos));
+    expect(path.waypoints.length).toBe(path.nodes.length + 2);
+    expect(path.waypoints[0]).toEqual(from);
+    expect(path.waypoints[0]).not.toBe(from);
+    expect(path.waypoints[path.waypoints.length - 1]).toEqual(to);
+    expect(path.waypoints[path.waypoints.length - 1]).not.toBe(to);
+    path.nodes.forEach((id, i) => expect(path.waypoints[i + 1]).toBe(graph.nodes[id]?.pos));
   });
 
   it('sets length to the polyline length and startNode and goalNode to the ends of nodes', () => {
     let total = 0;
-    for (let i = 1; i < (path?.waypoints.length ?? 0); i += 1) {
-      total += distance(path?.waypoints[i - 1] ?? from, path?.waypoints[i] ?? to);
+    for (let i = 1; i < path.waypoints.length; i += 1) {
+      total += distance(path.waypoints[i - 1] ?? from, path.waypoints[i] ?? to);
     }
-    expect(path?.length).toBeCloseTo(total, 10);
-    expect(path?.startNode).toBe(path?.nodes[0]);
-    expect(path?.goalNode).toBe(path?.nodes[path.nodes.length - 1]);
+    expect(path.length).toBeCloseTo(total, 10);
+    expect(path.startNode).toBe(path.nodes[0]);
+    expect(path.goalNode).toBe(path.nodes[path.nodes.length - 1]);
   });
 
   it('is frozen and pure: the same arguments give deep-equal results (BR-WN-P5, T-WN-38)', () => {
     const again = findPath(graph, from, to);
     expect(again).toEqual(path);
-    expect(Object.isFrozen(path) && Object.isFrozen(path?.nodes) && Object.isFrozen(path?.waypoints)).toBe(true);
+    expect(Object.isFrozen(path) && Object.isFrozen(path.nodes) && Object.isFrozen(path.waypoints)).toBe(true);
   });
 
   it('gives a one-node path when both ends map to one node', () => {
@@ -165,14 +167,16 @@ describe('searchRoute: least cost against Floyd-Warshall (BR-WN-P1, T-WN-26)', (
         }
         reachable += 1;
         expect(route).not.toBeNull();
+        const steps = route as number[];
         let cost = 0;
-        for (let i = 1; i < (route?.length ?? 0); i += 1) {
-          cost += gi.lists[route?.[i - 1] ?? 0]?.find((l) => l.to === route?.[i])?.cost ?? Infinity;
+        for (let i = 1; i < steps.length; i += 1) {
+          const previous = steps[i - 1] ?? 0;
+          cost += gi.lists[previous]?.find((l) => l.to === steps[i])?.cost ?? Infinity;
         }
         expect(cost).toBeCloseTo(want, 9);
-        expect(route?.[0]).toBe(s);
-        expect(route?.[route.length - 1]).toBe(t);
-        expect(new Set(route).size).toBe(route?.length);
+        expect(steps[0]).toBe(s);
+        expect(steps[steps.length - 1]).toBe(t);
+        expect(new Set(steps).size).toBe(steps.length);
       }
     }
     expect(nodes.length).toBeGreaterThan(30);

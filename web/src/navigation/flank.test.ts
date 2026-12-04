@@ -254,7 +254,7 @@ describe('findFlankPath against brute force on random graphs of 4 to 7 nodes (T-
     let withRoute = 0;
     let withoutRoute = 0;
     let graphs = 0;
-    for (let attempt = 0; attempt < 3000 && graphs < 260; attempt += 1) {
+    for (let attempt = 0; attempt < 6000 && graphs < 320; attempt += 1) {
       const count = 4 + Math.floor(rng.next() * 4);
       const nodes: NavNode[] = [];
       for (let i = 0; i < count; i += 1) nodes.push(node(i, rng.next() * 20 - 10, 0, rng.next() * 20 - 10));
@@ -275,7 +275,7 @@ describe('findFlankPath against brute force on random graphs of 4 to 7 nodes (T-
         withRoute += 1;
       }
     }
-    expect(graphs).toBeGreaterThanOrEqual(150);
+    expect(graphs).toBeGreaterThanOrEqual(300);
     expect(withRoute).toBeGreaterThan(20);
     expect(withoutRoute).toBeGreaterThan(20);
   }, 60000);

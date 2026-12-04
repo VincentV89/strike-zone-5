@@ -2,7 +2,7 @@
 //
 // Other features import this unit only through this file: `../navigation/index`. The bare directory
 // form fails the import-graph check. A new export is a contract change: update the name lists in
-// barrel.test.ts in the same review. The helper block of nav-config.ts, the graph internals, the
+// arguments.test.ts in the same review. The helper block of nav-config.ts, the graph internals, the
 // walk trace and the search helpers are not exported here.
 
 export { NAV_CONFIG } from './nav-config';

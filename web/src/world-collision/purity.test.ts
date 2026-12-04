@@ -390,7 +390,10 @@ function scan8(text: string, file: string): Finding[] {
     if (ts.isThrowStatement(n)) {
       const name = enclosingFunctionName(n);
       const fn = ts.findAncestor(n, ts.isFunctionDeclaration);
-      const params = new Set<string>((fn?.parameters ?? []).map((p) => p.name.getText(sf)));
+      const params = new Set<string>();
+      if (fn !== undefined) {
+        for (const parameter of fn.parameters) params.add(parameter.name.getText(sf));
+      }
       const e = n.expression;
       const ok =
         (name === 'fail' || name === 'failAt') &&
@@ -586,7 +589,7 @@ describe(UNIT_LABEL + ' scan fixtures: every rule flags its failing sample and p
     expect(scan7('// c8 is a tool\nconst a = "' + j('v8', ' ignore') + '";', 'f.ts')).toEqual([]);
   });
 
-  it('SCAN-WN-8 throw, try, fail literals, exponent, sort and for in', () => {
+  it('SCAN-WN-8 throw, try, fail literals, exponent, sort and for in (T-WN-57 sort comparator fixture)', () => {
     const helper = 'export function fail(message: string): never {\n  throw new InvariantError(message);\n}\nexport function failAt(message: string, n: number): never {\n  throw new InvariantError(Number.isInteger(n) && n >= 0 ? message + ": " + n : message);\n}\nexport function readOwn(s: unknown): unknown {\n  try { return s; } catch { return undefined; }\n}';
     expect(scan8(helper, 'f.ts')).toEqual([]);
     expect(scan8('fail("a: b"); failAt(`a: b`, 3); const l = [2, 1].sort((a, b) => a - b);', 'f.ts')).toEqual([]);
@@ -598,6 +601,8 @@ describe(UNIT_LABEL + ' scan fixtures: every rule flags its failing sample and p
     expect(scan8('failAt("a" + "b", 1);', 'f.ts').length).toBe(1);
     expect(scan8('const p = 2 ' + '**' + ' 3;', 'f.ts').length).toBe(1);
     expect(scan8('const q = [1].sort();', 'f.ts').length).toBe(1);
+    expect(scan8('const q = [1].sort(undefined);', 'f.ts').length).toBe(1);
+    expect(scan8('const q = [1].sort((a, b) => a.id - b.id);', 'f.ts')).toEqual([]);
     expect(scan8('const q = [1].sort(cmp);', 'f.ts').length).toBe(1);
     expect(scan8('for (const k in o) { f(k); }', 'f.ts').length).toBe(1);
   });

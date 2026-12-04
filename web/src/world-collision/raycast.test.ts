@@ -198,11 +198,11 @@ describe('hasLineOfSight (BR-WN-L1, L2, L4, T-WN-14, T-WN-15)', () => {
     expect(hasLineOfSight(w, v(0, EYE, 0), v(8, EYE, 0))).toBe(false);
   });
 
-  it('is symmetric for pairs that touch no surface', () => {
+  it('is symmetric over 500 fixed eye-height pairs that touch no surface (T-WN-14)', () => {
     const rng = createRng(5);
     let seen = 0;
     let blocked = 0;
-    for (let i = 0; i < 300; i += 1) {
+    for (let i = 0; i < 500; i += 1) {
       const a = v(rng.next() * 20 - 10, 1 + rng.next() * 2, rng.next() * 8 - 4);
       const b = v(rng.next() * 20 - 10, 1 + rng.next() * 2, rng.next() * 8 - 4);
       const ab = hasLineOfSight(w, a, b);
@@ -212,6 +212,19 @@ describe('hasLineOfSight (BR-WN-L1, L2, L4, T-WN-14, T-WN-15)', () => {
     }
     expect(seen).toBeGreaterThan(20);
     expect(blocked).toBeGreaterThan(20);
+  });
+
+  it('a point 5 m behind a wall is never seen, in 10 s of evaluation at 60 Hz (T-WN-15)', () => {
+    const rng = createRng(15);
+    let evaluations = 0;
+    for (let tick = 0; tick < 600; tick += 1) {
+      const eye = v(0, EYE, (rng.next() - 0.5) * 6);
+      const target = v(9.5, EYE, eye.z + (rng.next() - 0.5) * 2);
+      expect(hasLineOfSight(w, eye, target), 'tick ' + tick).toBe(false);
+      evaluations += 1;
+    }
+    expect(evaluations).toBe(600);
+    expect(hasLineOfSight(w, v(0, EYE, 0), v(3, EYE, 0))).toBe(true);
   });
 
   it('lets a target that lies flush on a surface be seen (LOS_END_EPS)', () => {
