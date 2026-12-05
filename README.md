@@ -48,7 +48,13 @@ Time limits can be overridden with `SZ_VERIFY_TIMEOUT_<ROW>_S` (10 to 3600 secon
 
 ## Test-only variables for the CDK build
 
-`SZ_SKIP_WEB_BUILD=1` and `SZ_SITE_ASSET_PATH=<dir>` let `verify` synthesize the stack without building the web app. They must be set together. The build hook refuses either one alone. It cannot detect both being set: if both stay exported in a shell, `cdk deploy --all` skips the web build and can publish the synth fixture. Set them only as a prefix of one command, never export them, and check that neither is set before a deploy. `verify` passes them to its child process only and adds the context flag `-c sz-no-publish=true`; the stack must refuse the fixture without that flag (an obligation on site-infrastructure). A real `cdk deploy --all` sets neither and builds `web/dist` first.
+`verify` synthesizes the stack without building the web app through three variables: `SZ_SKIP_WEB_BUILD=1`, `SZ_SITE_ASSET_PATH=<dir>` and a per-run `SZ_SEAM_NONCE`. Do not set them yourself. `verify` removes all three from the environment of every command it runs, even when they are exported in your shell, and gives them to the one `cdk synth` command only. For the length of that row it writes the file `reports/.seam-nonce-<nonce>`, whose content is the nonce, and it removes the file when the row ends, including after a failure, a time limit, an internal error, SIGINT and SIGTERM.
+
+The build hook (`scripts/cdk-build-hook.mjs`) skips the web build only when all three variables are set, the nonce is 32 lower-case hexadecimal characters, and that file exists and holds the nonce. Any other combination that includes one of the three is refused with exit 1, except `SZ_SKIP_WEB_BUILD` with a value other than `1` and nothing else, which builds. So a stale export in a shell cannot skip the web build of `cdk deploy --all` or publish the synth fixture, because no verify run is live for its nonce. If the hook refuses, unset all three variables. The refusal messages never print the value of a variable.
+
+`verify` also adds the context flag `-c sz-no-publish=true` to the synth command; the stack must refuse the fixture without that flag (an obligation on site-infrastructure). A real `cdk deploy --all` sets none of the three variables and builds `web/dist` first.
+
+A run that is killed hard (SIGKILL, power loss) can leave its nonce file in `reports/`. It does nothing without the matching exported nonce, and the next `verify` deletes nonce files older than four hours. The old teardown form that put the variable pair in front of `cdk destroy` is refused by the hook now: tear down with a plain `npx --no-install cdk destroy --all` from `infra/` (which builds `web/dist` first), or delete the stack in the CloudFormation console.
 
 ## Adding a unit
 

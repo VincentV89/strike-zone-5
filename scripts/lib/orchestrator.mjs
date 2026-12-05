@@ -4,7 +4,11 @@
 // 2 nothing gating failed but some row did not pass (not run, or a non-gating row failed).
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bundleScanDist, bundleScanSource } from './bundle-scan.mjs';
@@ -35,6 +39,12 @@ const NETWORK_ENV_CODES = new Set([
   'E401', 'E403', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT',
   'ENETUNREACH', 'ECONNABORTED', 'EPROXY', 'ERR_SOCKET_TIMEOUT', 'FETCH_ERROR',
 ]);
+// The cdk-synth test seam (security design 5.5): these three variables never reach a child
+// except the one synth command, whatever the parent environment holds.
+const SEAM_VARIABLES = ['SZ_SKIP_WEB_BUILD', 'SZ_SITE_ASSET_PATH', 'SZ_SEAM_NONCE'];
+const NONCE_FILE_NAME = /^\.seam-nonce-[0-9a-f]{32}$/;
+/** The largest SZ_VERIFY_TIMEOUT_TOTAL_S: a nonce file older than this belongs to no live run. */
+const NONCE_MAX_AGE_MS = 14_400 * 1000;
 const SCAN_LIMIT_ROWS = new Set(['secret-scan', 'forbidden-terms', 'config-scan', 'bundle-scan-source', 'bundle-scan-dist']);
 const MAX_SIZE_ENTRIES = 2_000_000;
 
@@ -67,6 +77,32 @@ function dirSizeMb(abs) {
     }
   }
   return Math.round((bytes / (1024 * 1024)) * 10) / 10;
+}
+
+/** Remove nonce files older than the longest possible run. Other runs' fresh files stay. */
+export function sweepNonceFiles(root, nowMs = Date.now()) {
+  const dir = join(root, 'reports');
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const removed = [];
+  for (const name of names) {
+    if (!NONCE_FILE_NAME.test(name)) continue;
+    const abs = join(dir, name);
+    try {
+      const stat = lstatSync(abs);
+      if (stat.isFile() && nowMs - stat.mtimeMs > NONCE_MAX_AGE_MS) {
+        rmSync(abs, { force: true });
+        removed.push(name);
+      }
+    } catch {
+      // The file went away while we looked: nothing to remove.
+    }
+  }
+  return removed;
 }
 
 function gitOutput(root, args) {
@@ -114,15 +150,20 @@ function approvalSummary(root, now) {
 /**
  * Run the whole catalogue.
  * @param {{ root: string, env?: object, now?: () => Date, print?: (t: string) => void,
- *   run?: typeof runCommand, totalSeconds?: number }} options
+ *   run?: typeof runCommand, totalSeconds?: number, signals?: import('node:events').EventEmitter }} options
+ *   `signals` is where SIGINT and SIGTERM are heard (default: the process); tests inject an emitter.
  */
 export async function runVerify(options) {
-  const { root, env = process.env, now = () => new Date(), print = (t) => process.stdout.write(t), run = runCommand, totalSeconds } = options;
+  const { root, env = process.env, now = () => new Date(), print = (t) => process.stdout.write(t), run = runCommand, totalSeconds, signals = process } = options;
   const runStarted = Date.now();
   const rows = [];
-  const state = { aborted: false, kill: null, current: null, licences: null, lastExit: null };
+  const state = { aborted: false, kill: null, current: null, licences: null, lastExit: null, nonceFile: null };
   // `totalSeconds` is a test seam; real runs use the environment variable (120 to 14400 s).
   const total = totalSeconds ? { seconds: totalSeconds } : parseTimeoutEnv(env, 'SZ_VERIFY_TIMEOUT_TOTAL_S', 3600, 120, 14400);
+
+  // A nonce file older than the longest possible run belongs to a run that was killed hard.
+  mkdirSync(join(root, 'reports'), { recursive: true });
+  sweepNonceFiles(root);
 
   const configs = Object.fromEntries(CONFIG_NAMES.map((n) => [n, loadConfig(root, n)]));
   const fileList = buildFileList(root);
@@ -141,7 +182,21 @@ export async function runVerify(options) {
       if (Date.now() > rowDeadline) throw new DeadlineError('row');
     },
   };
-  const childEnv = (extra = {}) => ({ ...env, ...extra });
+  // AM-WFD-5: strip the seam variables from the base environment of every row; only the synth
+  // row adds them back, with this run's nonce.
+  const baseEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !SEAM_VARIABLES.includes(key)));
+  const childEnv = (extra = {}) => ({ ...baseEnv, ...extra });
+  const removeNonceFile = () => {
+    const file = state.nonceFile;
+    state.nonceFile = null;
+    if (!file) return;
+    try {
+      rmSync(file, { force: true });
+    } catch {
+      // Best effort: a file that stays is harmless without the matching exported nonce, and the
+      // next run sweeps it by age.
+    }
+  };
   const quietNpm = { npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false' };
 
   async function runCommands(row, seconds, { cwdOverride, extraEnv = {}, withQuiet = true, extraArgs = {} } = {}) {
@@ -249,9 +304,16 @@ export async function runVerify(options) {
       return { status: 'not-run', findings: null, blocker: { class: 'not-yet-delivered', detail: 'no stack synthesized: infra/bin/app.ts is absent' }, notes: [] };
     }
     const out = mkdtempSync(join(tmpdir(), 'sz-synth-'));
+    // One file per run: reports/.seam-nonce-<nonce>, content the nonce, written for the length of
+    // this row only. The nonce goes to this one child and into no report.
+    const nonce = randomBytes(16).toString('hex');
     try {
+      mkdirSync(join(root, 'reports'), { recursive: true });
+      const file = join(root, 'reports', `.seam-nonce-${nonce}`);
+      writeFileSync(file, nonce, { flag: 'wx', mode: 0o600 });
+      state.nonceFile = file;
       const results = await runCommands(row, seconds, {
-        extraEnv: { SZ_SKIP_WEB_BUILD: '1', SZ_SITE_ASSET_PATH: fixture },
+        extraEnv: { SZ_SKIP_WEB_BUILD: '1', SZ_SITE_ASSET_PATH: fixture, SZ_SEAM_NONCE: nonce },
         extraArgs: { npx: ['--output', out] },
       });
       const last = results[0];
@@ -271,6 +333,7 @@ export async function runVerify(options) {
       }
       return { status: 'passed', findings: 0, blocker: null, ...meta, notes: [...meta.notes, `stacks: ${stacks}`] };
     } finally {
+      removeNonceFile();
       rmSync(out, { recursive: true, force: true });
     }
   }
@@ -383,8 +446,39 @@ export async function runVerify(options) {
   const watchdog = new Promise((resolve) => {
     timer = setTimeout(() => resolve('watchdog'), total.seconds * 1000);
   });
+
+  // SIGINT and SIGTERM (security design 5.6). The handler runs synchronously and in this order:
+  // remove this run's nonce file, kill the current child, mark the run aborted, and settle the
+  // `signalled` promise. A running in-process scan stops at its next tick.
+  let resolveSignal;
+  const signalled = new Promise((resolve) => {
+    resolveSignal = resolve;
+  });
+  const handlers = ['SIGINT', 'SIGTERM'].map((name) => {
+    const handler = () => {
+      removeNonceFile();
+      try {
+        state.kill?.();
+      } catch {
+        // The child is already gone.
+      }
+      state.aborted = true;
+      resolveSignal({ signal: name });
+    };
+    signals.once(name, handler);
+    return [name, handler];
+  });
+
+  const interrupted = (spec, signal) =>
+    createRow(
+      spec,
+      { status: 'not-run', findings: null, blocker: { class: 'environment', detail: `interrupted: ${signal}` }, notes: [] },
+      spec.id === state.current ? { command: commandText(spec), exitCode: null, startedAt: nowDate.toISOString(), durationMs: Date.now() - runStarted } : null,
+      root,
+    );
+
   try {
-    const outcome = await Promise.race([loop().then(() => 'done'), watchdog]);
+    const outcome = await Promise.race([loop().then(() => 'done'), watchdog, signalled]);
     if (outcome === 'watchdog') {
       state.aborted = true;
       exitReason = 'timeout';
@@ -402,12 +496,19 @@ export async function runVerify(options) {
         rows.push(expired);
       }
       for (const spec of CATALOGUE) if (!rows.some((r) => r.id === spec.id)) rows.push(watchdogRow(spec, total.seconds));
+    } else if (outcome !== 'done') {
+      // The exit reasons of the report schema are a closed list, so a signal is an
+      // internal-error with every unfinished row not-run (class environment).
+      exitReason = 'internal-error';
+      for (const spec of CATALOGUE) if (!rows.some((r) => r.id === spec.id)) rows.push(interrupted(spec, outcome.signal));
     }
   } catch (err) {
     exitReason = err?.code === 'DEADLINE' ? 'timeout' : 'internal-error';
     for (const spec of CATALOGUE) if (!rows.some((r) => r.id === spec.id)) rows.push(watchdogRow(spec, total.seconds));
   } finally {
     clearTimeout(timer);
+    for (const [name, handler] of handlers) signals.removeListener(name, handler);
+    removeNonceFile();
   }
 
   const { approvalConfig, lines } = approvalSummary(root, ctx.now);

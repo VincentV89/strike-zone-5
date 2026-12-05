@@ -4,6 +4,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import { lineColumn, lineTable } from './bundle-scan.mjs';
 import { layerRanks } from './config.mjs';
 import { ScanAccount, configFailure, finishScan } from './scan-result.mjs';
 
@@ -17,13 +18,15 @@ const SPECIFIER_PATTERNS = [
 /** Relative specifiers in a source text, with their line numbers. */
 export function relativeSpecifiers(text) {
   const found = [];
+  let table = null; // one line table per file, built at the first finding (AM-WFD-2)
   for (const re of SPECIFIER_PATTERNS) {
     re.lastIndex = 0;
     let m;
     while ((m = re.exec(text)) !== null) {
       const spec = m[2];
       if (spec.startsWith('./') || spec.startsWith('../')) {
-        const line = text.slice(0, m.index).split('\n').length;
+        table ??= lineTable(text);
+        const { line } = lineColumn(table, m.index);
         found.push({ spec, line });
       }
     }
