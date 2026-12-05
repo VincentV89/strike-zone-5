@@ -157,3 +157,54 @@ describe('validity of the rule', () => {
     }
   });
 });
+
+describe('range output gate (T-SZD-09, AM-SDD-SZ-4)', () => {
+  const MINS = [-1e308, -1e6, -1, 0, 0.1, 1e6];
+  const MAXS = [1, 10, 600, 1e6, 1e300, 1e308];
+  const STEPS = [5e-324, 1e-300, 1e-12, 0.01, 0.05, 0.1, 1, 10, 1e6, 1e308];
+  const VALUES = [0, 0.5, 1, 1e6, 1e308, -1e308, Number.MAX_VALUE, -Number.MAX_VALUE, 5e-324];
+
+  function isDegenerate(range: { min: number; max: number; step: number }): boolean {
+    return Math.abs(range.min) >= 1e300 || Math.abs(range.max) >= 1e300 || range.step < 1e-250;
+  }
+
+  it('returns a finite value inside the range for every valid range, degenerate ones included', () => {
+    let valid = 0;
+    let degenerate = 0;
+    for (const min of MINS) {
+      for (const max of MAXS) {
+        for (const step of STEPS) {
+          const range = { min, max, step };
+          if (checkRange(range).length > 0) {
+            continue;
+          }
+          valid++;
+          degenerate += isDegenerate(range) ? 1 : 0;
+          const own = [min, max, min / 2 + max / 2, ...VALUES];
+          for (const value of own) {
+            const snapped = snapToStep(value, range);
+            expect(Number.isFinite(snapped), `snap ${min} ${max} ${step} ${value}`).toBe(true);
+            expect(snapped >= min && snapped <= max, `range ${min} ${max} ${step} ${value}`).toBe(true);
+            const stepped = stepValue(value, 1, range).value;
+            expect(stepped >= min && stepped <= max, `step ${min} ${max} ${step} ${value}`).toBe(true);
+          }
+        }
+      }
+    }
+    // A count assertion: an empty grid cannot pass.
+    expect(valid).toBeGreaterThanOrEqual(100);
+    expect(degenerate).toBeGreaterThanOrEqual(20);
+  });
+
+  it('the three failing classes of the design give the clamped value, not Infinity', () => {
+    expect(snapToStep(0.5, { min: 0, max: 1, step: 5e-324 })).toBe(0.5);
+    expect(snapToStep(1e308, { min: -1e308, max: 1e308, step: 1 })).toBe(1e308);
+    expect(snapToStep(1e308, { min: 0, max: 1e308, step: 1e-300 })).toBe(1e308);
+  });
+
+  it('keeps the real ranges unchanged', () => {
+    expect(snapToStep(0.85, VOLUME)).toBe(0.85);
+    expect(snapToStep(65, FOV)).toBe(65);
+    expect(snapToStep(100, DURATION)).toBe(90);
+  });
+});

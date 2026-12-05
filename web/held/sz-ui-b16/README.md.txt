@@ -33,9 +33,17 @@ Restore (only after both requests have a recorded outcome)
 2. Rename every file except this note into web/src/sz-ui/, removing the .txt suffix.
 3. In web/src/sz-ui/sources-core.test.ts and in the restored sources.dom.test.ts, empty the HELD
    list inside the kit block. Both copies must stay identical (a test compares them).
-4. Run npm run format, then npm run verify. Expect the scan tests, tsc and ESLint to find things on
+   web/src/sz-ui/barrel.test.ts (held-state test T-SZD-13) keeps its own copy of the 22 names and
+   needs no edit: while the HELD list holds 22 names it expects the held state, and once the list is
+   empty it expects the restored state. A half restore fails it in both directions.
+4. Delete this folder before any test run: with restored files and a populated folder the
+   held-state test fails by design.
+5. Run npm run format, then npm run verify. Expect the scan tests, tsc and ESLint to find things on
    the first real run. For a scan misfire fix the rule or its fixture, never the scanned source.
-5. Delete this folder.
 
 Nothing here has been type-checked, linted, formatted or run under real Vitest or real React. The
 markup tests ran once against a local stand-in before the hold (42 tests passed).
+
+Change after the move: dialog.react.tsx.txt calls openWithFallback (dialog-logic.ts) at both open
+sites and focuses the default action unless the result is 'failed' (AM-SDD-SZ-12). It has still
+never been type-checked or run.

@@ -4,7 +4,7 @@ import {
   closeOwned,
   createGuardState,
   decideNative,
-  openDialog,
+  openWithFallback,
   shouldRefocus,
 } from './dialog-logic';
 import type { GuardState } from './dialog-logic';
@@ -69,7 +69,9 @@ export function Dialog(props: DialogProps) {
     if (openerRef.current === undefined) {
       openerRef.current = readOpener();
     }
-    if (openDialog(element)) {
+    // A modal open, or the plain fallback when showModal throws (AM-SDD-SZ-12). Only a failed open
+    // skips focus: nothing can be focused in a dialog that did not open.
+    if (openWithFallback(element) !== 'failed') {
       focusDefault(element, headingRef.current, defaultAction);
     }
     return () => {
@@ -118,7 +120,7 @@ export function Dialog(props: DialogProps) {
           props.escapeAction,
         );
         guardRef.current = decision.state;
-        if (decision.reshow && openDialog(element)) {
+        if (decision.reshow && openWithFallback(element) !== 'failed') {
           focusDefault(element, headingRef.current, defaultAction);
         }
         if (decision.escape && props.escapeAction !== 'none') {
