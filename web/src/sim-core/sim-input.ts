@@ -52,8 +52,12 @@ function readOwn(raw: unknown, key: string): unknown {
   try {
     const descriptor = Object.getOwnPropertyDescriptor(raw, key);
     if (descriptor === undefined) return undefined;
-    if (Object.hasOwn(descriptor, 'value')) return descriptor.value;
-    return undefined;
+    // A data descriptor has a 'value' key and an accessor descriptor has get and set, so the test
+    // below tells them apart without Object.hasOwn (ES2022): an engine without it must not turn
+    // every field into silent neutral input (SEC-SC-13, AM-SDD-SC-1).
+    return Object.getOwnPropertyDescriptor(descriptor, 'value') !== undefined
+      ? descriptor.value
+      : undefined;
   } catch {
     return undefined;
   }

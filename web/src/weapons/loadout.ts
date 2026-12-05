@@ -21,7 +21,10 @@ interface MutableLoadout {
   activeSlot: Slot;
 }
 
-/** Three weapons with full ammunition, slot 1 active and ready (no draw at round start). */
+/**
+ * Three weapons with full ammunition, slot 1 active and ready (no draw at round start).
+ * Mutated in place by this unit only. Never freeze, seal or replace; copy fields for a view.
+ */
 export function createLoadout(): Loadout {
   const loadout: MutableLoadout = {
     weapons: Object.freeze([
@@ -54,6 +57,7 @@ export function activeWeapon(loadout: Loadout): WeaponState {
  * returns false and changes nothing. The outgoing weapon becomes ready (a reload is cancelled, its
  * scope closes, ammunition and cooldown stay). The incoming weapon starts drawing, not scoped,
  * with spread growth reset and its own cooldown kept. The caller emits the switch event.
+ * Mutated in place by this unit only. Never freeze, seal or replace; copy fields for a view.
  */
 export function switchWeapon(loadout: Loadout, slot: number): boolean {
   const m: MutableLoadout = loadout;

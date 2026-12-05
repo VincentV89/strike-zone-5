@@ -319,3 +319,35 @@ describe('checkContentDeployment (TSD-SI-09)', () => {
     expect(codes(checkContentDeployment, broken(mutate))).toContain(code);
   });
 });
+
+// T-SDSI-11, cache policy id: soft only for a UUID-shaped id with no custom cache policy (DS-SI-06).
+describe('seed-gap eligibility of the cache policy id (T-SDSI-11)', () => {
+  const withCacheId = (id: unknown, extra?: (t: Json) => void) =>
+    broken((t) => {
+      (distributionConfig(t).DefaultCacheBehavior as Json).CachePolicyId = id;
+      extra?.(t);
+    });
+  const found = (t: Json) => checkDistribution(t, ctx).violations.find((v) => v.code === 'CACHE_POLICY_NOT_MANAGED');
+
+  it('a different UUID-shaped id is a seed gap', () => {
+    expect(found(withCacheId('11111111-2222-3333-4444-555555555555'))?.seedGap).toBe('cacheId');
+  });
+
+  it('a non-UUID value, a missing id and a non-string are hard', () => {
+    for (const id of ['custom', '', undefined, 7, { Ref: 'MyPolicy' }]) {
+      expect(found(withCacheId(id))?.seedGap, String(id)).toBeUndefined();
+      expect(found(withCacheId(id)), String(id)).toBeDefined();
+    }
+  });
+
+  it('a UUID-shaped id is hard when the template defines its own cache policy', () => {
+    const t = withCacheId('11111111-2222-3333-4444-555555555555', (x) => {
+      (x.Resources as Json).OwnCachePolicy = { Type: 'AWS::CloudFront::CachePolicy', Properties: {} };
+    });
+    expect(found(t)?.seedGap).toBeUndefined();
+  });
+
+  it('the managed id itself raises nothing', () => {
+    expect(found(broken(() => undefined))).toBeUndefined();
+  });
+});

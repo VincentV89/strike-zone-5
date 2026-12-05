@@ -85,3 +85,40 @@ describe('hang guards at about 120 nodes and 60 solids', () => {
     expect(total).toBeGreaterThan(0);
   }, 60000);
 });
+
+// T-WND-5 (SEC-WN-05, AM-DSN-WN-2): a 1,000,000-entry node list and a sparse list of length
+// 4,000,000,000 are rejected at the length gate, before any entry is read. Not performance
+// evidence: it only shows the call returns inside the 2 s per-test timeout (about 0.5 ms measured
+// under the stand-in). A synchronous infinite loop is not interrupted by this timeout.
+describe('hang guard: oversized path lists (T-WND-5)', () => {
+  const { world, nodes } = field();
+  const g = buildNavGraph(nodes, world, { ...OPTS, maxLinkDist: 12 });
+  const a = g.nodes[0];
+  const b = g.nodes[g.nodes.length - 1];
+
+  it('rejects a 1,000,000-entry direct.nodes and a sparse 4,000,000,000-entry list', () => {
+    expect(a).toBeDefined();
+    expect(b).toBeDefined();
+    if (a === undefined || b === undefined) return;
+    const path: NavPath = {
+      nodes: [a.id, b.id],
+      waypoints: [a.pos, b.pos],
+      length: 1,
+      startNode: a.id,
+      goalNode: b.id,
+    };
+    const huge: number[] = new Array(1_000_000).fill(0);
+    const sparse: number[] = [];
+    sparse.length = 4_000_000_000;
+    let rejected = 0;
+    for (const list of [huge, sparse]) {
+      try {
+        findFlankPath(g, a.pos, b.pos, { ...path, nodes: list }, createRng(1));
+      } catch (e) {
+        expect((e as Error).message).toBe('findFlankPath: direct is not a valid path');
+        rejected += 1;
+      }
+    }
+    expect(rejected).toBe(2);
+  }, 2000);
+});

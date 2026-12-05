@@ -467,6 +467,72 @@ describe('re-entrant updates and the pass cap (SDD-SC-5)', () => {
     expect(later).toEqual([99]);
   });
 
+  it('T-SDD-SC-01 pins the pass-cap residual: an earlier subscriber ends stale', () => {
+    // Accepted residual (F-SDD-SC-1, OB-SDD-SC-2). B is registered first and records every value;
+    // A toggles FOV on every call. After MAX_DELIVERY_PASSES passes the service stops, so B's last
+    // value differs from get(). A deliberate change of this behaviour must update this test and
+    // the consumer rule: on cause delivery-passes-exceeded, re-apply get() to every dependent.
+    const errors: ConfigInvariantError[] = [];
+    const { service } = start(new FakeStore(), { onError: (e) => errors.push(e) });
+    const seenByB: number[] = [];
+    service.subscribe((s) => seenByB.push(s.fieldOfView));
+    service.subscribe((s) => {
+      service.update({ fieldOfView: s.fieldOfView === 70 ? 71 : 70 });
+    });
+    service.update({ fieldOfView: 80 });
+    expect(seenByB).toHaveLength(MAX_DELIVERY_PASSES);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.code).toBe('subscriber-failed');
+    expect((errors[0]?.cause as ConfigInvariantError).code).toBe('delivery-passes-exceeded');
+    // Observed values (Bun stand-in, 2026-12-05): B's last value is 70 and get() is 71. The
+    // design text said 71 and 70; the point is the difference, so assert it.
+    const last = seenByB[seenByB.length - 1];
+    expect(last).not.toBe(service.get().fieldOfView);
+    expect([last, service.get().fieldOfView]).toEqual([70, 71]);
+  });
+
+  it('T-SDD-SC-02 a store that returns undefined, a number, an object or true gives corrupt-reset', () => {
+    const odd: unknown[] = [undefined, 5, {}, true];
+    for (const value of odd) {
+      const store = new FakeStore();
+      store.text = value;
+      const { service, status, settings } = start(store);
+      expect(status, String(value)).toBe('corrupt-reset');
+      expect(settings).toEqual(DEFAULT_SETTINGS);
+      expect(service.get()).toEqual(DEFAULT_SETTINGS);
+    }
+    expect(odd).toHaveLength(4);
+  });
+
+  it('T-SDD-SC-05 after a failed write the value still reaches an earlier subscriber and the store is called once', () => {
+    const store = new FakeStore();
+    const { service } = start(store);
+    const seen: number[] = [];
+    service.subscribe((s) => seen.push(s.fieldOfView));
+    store.failWrite = true;
+    service.update({ fieldOfView: 90 });
+    expect(seen).toEqual([90]);
+    expect(store.writeAttempts).toBe(1);
+    service.update({ fieldOfView: 95 });
+    expect(seen).toEqual([90, 95]);
+    expect(store.writeAttempts, 'a blocked store is not called again').toBe(1);
+  });
+
+  it('T-NFR-SC-05 pins the two-tab lost update: the second writer overwrites the first (RR-SC-1)', () => {
+    // Accepted residual: the whole object is written, with no cross-tab merge. A deliberate change
+    // (a storage event or a read-merge-write) must update this test.
+    const store = new FakeStore();
+    const a = start(store).service;
+    const b = start(store).service;
+    a.update({ fieldOfView: 90 });
+    b.update({ masterVolume: 0.5 });
+    expect(store.writes).toHaveLength(2);
+    const stored = JSON.parse(store.text as string) as Settings;
+    expect(stored.masterVolume).toBe(0.5);
+    expect(stored.fieldOfView).toBe(DEFAULT_SETTINGS.fieldOfView);
+    expect(stored.fieldOfView).toBe(75);
+  });
+
   it('a re-entrant update returns the new settings to its caller', () => {
     const { service } = start(new FakeStore());
     let inner: Settings | undefined;

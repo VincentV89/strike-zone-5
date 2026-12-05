@@ -1,4 +1,4 @@
-// Public surface of maps (T-MP-52, ST-MP-11; rule BR-MP-G4; contracts contract-map-definition and
+// Public surface of maps (T-MP-52, ST-MP-11, ST-MPN-1; rule BR-MP-G4; contracts contract-map-definition and
 // contract-map-catalog).
 //
 // The barrel exports exactly the names of domain-entities-maps section 8.2: 13 values and 19 types.
@@ -56,6 +56,12 @@ const TYPE_NAMES: readonly string[] = [
 // is a reviewed change. The harness directory does not exist yet.
 const VALIDATE_MAP_ALLOWED_DIRS: readonly string[] = ['scenario-harness'];
 const VALIDATOR_NAME = j('validate', 'Map');
+
+// ST-MPN-1: the three builders are called once per round creation by round-engine. A first-party
+// file elsewhere that names one of them is a finding, except a test file. The directory list is a
+// reviewed list.
+const BUILDER_NAMES: readonly string[] = [j('build', 'World'), j('build', 'MapNavGraph'), j('build', 'MapRuntime')];
+const BUILDER_ALLOWED_DIRS: readonly string[] = ['round-engine'];
 
 describe('T-MP-52: the barrel', () => {
   it('exports exactly the 13 value names and 19 type names in its source', () => {
@@ -130,6 +136,11 @@ function allowedToImportValidator(file: string): boolean {
   return VALIDATE_MAP_ALLOWED_DIRS.some((dir) => file.includes('/' + dir + '/'));
 }
 
+function allowedToImportBuilders(file: string): boolean {
+  if (file.endsWith('.test.ts') || file.endsWith('.test.tsx')) return true;
+  return BUILDER_ALLOWED_DIRS.some((dir) => file.includes('/' + dir + '/'));
+}
+
 function scan(text: string, file: string): Finding[] {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
   const out: Finding[] = [];
@@ -140,6 +151,10 @@ function scan(text: string, file: string): Finding[] {
     if (isDeepImport(spec)) out.push({ file, line, detail: 'deep import ' + spec });
     if (importedNamesOf(n).includes(VALIDATOR_NAME) && !allowedToImportValidator(file)) {
       out.push({ file, line, detail: VALIDATOR_NAME + ' imported by a player-bundle file' });
+    }
+    const builders = importedNamesOf(n).filter((name) => BUILDER_NAMES.includes(name));
+    if (builders.length > 0 && !allowedToImportBuilders(file)) {
+      out.push({ file, line, detail: 'builder ' + builders.join(', ') + ' imported outside round-engine' });
     }
   });
   return out;
@@ -175,8 +190,31 @@ describe('maps public surface: fixtures', () => {
   });
 });
 
+describe('ST-MPN-1: the builders are imported by round-engine and tests only (SEC-MPN-17)', () => {
+  it('flags each builder name outside round-engine, in an import and in a re-export', () => {
+    for (const name of BUILDER_NAMES) {
+      expect(scan(imp(name, '.', '.', '/' + UNIT + '/index'), 'web/src/hud/model.ts').length, name).toBe(1);
+      expect(scan(imp(name, '.', '.', '/' + UNIT + '/index'), 'web/src/game-runtime/main.ts').length, name).toBe(1);
+      expect(scan(imp(name, '.', '.', '/' + UNIT + '/index'), 'web/src/scenario-harness/run.ts').length, name).toBe(1);
+      expect(
+        scan(j('export { ', name, ' } fr', 'om ', "'.", '.', '/' + UNIT + '/index', "';"), 'web/src/hud/m.ts').length,
+        name,
+      ).toBe(1);
+    }
+  });
+
+  it('passes round-engine, test files and the names that are not builders', () => {
+    for (const name of BUILDER_NAMES) {
+      expect(scan(imp(name, '.', '.', '/' + UNIT + '/index'), 'web/src/round-engine/round-engine.ts')).toEqual([]);
+      expect(scan(imp(name, '.', '.', '/' + UNIT + '/index'), 'web/src/hud/model.test.ts')).toEqual([]);
+    }
+    expect(scan(imp('getMap, MAP_CATALOG', '.', '.', '/' + UNIT + '/index'), 'web/src/hud/model.ts')).toEqual([]);
+    expect(BUILDER_NAMES.length).toBe(3);
+  });
+});
+
 describe('maps public surface: the real files outside the unit', () => {
-  it('no first-party file reaches into the unit except through its index file, and only tests and the harness import the validator', () => {
+  it('no first-party file reaches into the unit except through its index file, and only tests and the harness import the validator, and only round-engine and tests import a builder', () => {
     const root = ts.sys.getCurrentDirectory().replaceAll('\\', '/');
     expect(ts.sys.fileExists(root + '/config/coverage-scope.json'), 'run vitest from the repository root').toBe(true);
     const src = root + '/web/src';

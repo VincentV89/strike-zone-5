@@ -269,13 +269,15 @@ export const REQUIRED_HEADERS = {
 } as const;
 
 export type SeedKey = 'runtimes' | 'helperCount' | 'helperPrefixes' | 'iamSets' | 'cacheId';
+/** The provenance keys a violation may be soft against. `runtimes` is never soft. */
+export type SeedGapKey = Exclude<SeedKey, 'runtimes'>;
 
 /**
  * Where each external value came from (DP-5). MS-SITE-PINS changes an entry to `observed` in the
  * same edit that replaces the value and records the read date. `runtimes` is derived from the
  * `readOn` field of the runtime list, so it cannot be flipped on its own.
  */
-export const PROVENANCE: Readonly<Record<Exclude<SeedKey, 'runtimes'>, Provenance>> = {
+export const PROVENANCE: Readonly<Record<SeedGapKey, Provenance>> = {
   helperCount: 'seed',
   helperPrefixes: 'seed',
   iamSets: 'seed',
@@ -294,3 +296,43 @@ export function seedStateLine(): string {
   const seeded = Object.values(state).some((v) => v === 'seed');
   return `SEED-STATE: ${parts.join(' ')}${seeded ? ' (passes on seed data are not verification)' : ''}`;
 }
+
+/**
+ * SEED GAPS (DS-SI-06, SEC-SI-21). A violation of one of these codes is reported but does not fail
+ * the `test` row while the value it depends on is still a seed (PROVENANCE says `seed`), and only
+ * when the checker also judged it eligible (see helper-checks.ts and template-checks.ts). Once the
+ * matching PROVENANCE entry is `observed` the same condition is a hard violation, so the soft class
+ * cannot become permanent by neglect.
+ *
+ * The map is closed. A code that is not here can never be soft: RUNTIME_DEPRECATED (a real defect
+ * of the pinned library) and NOTHING_EVALUATED (a vacuous pass) are deliberately absent.
+ */
+const SEED_GAP_CODE_TABLE: readonly (readonly [string, SeedGapKey])[] = [
+  ['IAM_PARTIAL_WILDCARD_UNLISTED', 'iamSets'],
+  ['IAM_RESOURCE_STAR_UNLISTED', 'iamSets'],
+  ['HELPER_ID_UNEXPECTED', 'helperPrefixes'],
+  ['HELPER_COUNT_OUT_OF_RANGE', 'helperCount'],
+  ['CACHE_POLICY_NOT_MANAGED', 'cacheId'],
+];
+
+export const SEED_GAP_CODES: readonly string[] = SEED_GAP_CODE_TABLE.map(([code]) => code);
+
+/** The provenance key a code is soft against, or undefined when the code can never be soft. */
+export function seedGapKeyOf(code: string): SeedGapKey | undefined {
+  return SEED_GAP_CODE_TABLE.find(([known]) => known === code)?.[1];
+}
+
+/**
+ * Services whose partial-wildcard grants may be soft while the allowlist is unobserved. Judgement
+ * value (OI-SDSI-4), open for SH-2. CDK's own bucket grants use `s3:GetObject*` and `s3:List*`.
+ */
+export const SEED_GAP_SERVICES: readonly string[] = ['s3'];
+
+/** Services a Resource "*" statement may use while soft: the seed services plus the invalidation grant. */
+export const SEED_GAP_WILDCARD_RESOURCE_SERVICES: readonly string[] = [...SEED_GAP_SERVICES, 'cloudfront'];
+
+/**
+ * Helper-function count above which a count or prefix violation is always hard. Judgement value
+ * (OI-SDSI-4): the stack expects 1 to 3, so a count above 6 is not a recalled-prefix problem.
+ */
+export const HARD_MAX_HELPER_FUNCTIONS = 6;

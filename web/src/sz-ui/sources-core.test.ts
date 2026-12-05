@@ -76,8 +76,9 @@ const OPTIONAL_INVENTORY: readonly string[] = ['.gitkeep'];
 
 // Files held out of the tree until gate GN-1 has a recorded outcome for RQ-SZ-02 (jsx option in
 // web/tsconfig.json) and RQ-SZ-01 (browser-bound test suffixes). They sit under
-// .aidlc/held/sz-ui-b16/ with a restore procedure. Restoring them means moving them back AND
-// emptying this list in both scan files; R-17 fails on either half alone.
+// web/held/sz-ui-b16/ as .txt files with a restore procedure. Restoring them means renaming
+// them back into this directory AND emptying this list in both scan files; R-17 fails on either
+// half alone.
 const HELD: readonly string[] = [
   'button.react.tsx', 'nav-menu.react.tsx', 'choice-group.react.tsx', 'range-setting.react.tsx',
   'stepper.react.tsx', 'panel.react.tsx', 'dialog.react.tsx', 'notice.react.tsx',

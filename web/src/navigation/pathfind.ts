@@ -146,11 +146,14 @@ export function findPath(g: NavGraph, from: Vec3, to: Vec3): NavPath | null {
   const tz = to.z;
   if (!isPointBounded(fx, fy, fz)) fail('findPath: from is not a bounded finite point');
   if (!isPointBounded(tx, ty, tz)) fail('findPath: to is not a bounded finite point');
-  const s = nearestNodeDir(gi, from, 'depart');
+  // One read: the judged numbers go on as frozen literals (AM-DSN-WN-1).
+  const start: Vec3 = Object.freeze({ x: fx, y: fy, z: fz });
+  const goal: Vec3 = Object.freeze({ x: tx, y: ty, z: tz });
+  const s = nearestNodeDir(gi, start, 'depart');
   if (s < 0) return null;
-  const t = nearestNodeDir(gi, to, 'arrive');
+  const t = nearestNodeDir(gi, goal, 'arrive');
   if (t < 0) return null;
   if (!isNodeId(s, gi.nodes.length) || at(gi.component, s) !== at(gi.component, t)) return null;
   const route = searchRoute(gi, s, t);
-  return route === null ? null : buildPath(gi, route, from, to);
+  return route === null ? null : buildPath(gi, route, start, goal);
 }

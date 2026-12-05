@@ -687,3 +687,70 @@ describe('ammunition invariants over random play (T-WC-15)', () => {
     }
   });
 });
+
+// T-WCN-5, T-WCN-8 (a), T-WCD-2 (findings F-WCN-5, F-WCD-2; contract SEC-WC-18, amendment AM-DSN-WC-2).
+describe('field contract and misuse pinned for consumers (T-WCN-5, T-WCN-8, T-WCD-2)', () => {
+  const countingRng = (): { rng: Rng; draws: () => number } => {
+    const base = createRng(1);
+    let n = 0;
+    const rng: Rng = {
+      next: () => {
+        n += 1;
+        return base.next();
+      },
+      nextInt: (bound: number) => base.nextInt(bound),
+      nextGaussian: () => base.nextGaussian(),
+      fork: (label: string) => base.fork(label),
+    };
+    return { rng, draws: () => n };
+  };
+
+  it('T-WCN-8 (a): createWeapon has exactly the nine contract keys and a step result exactly four', () => {
+    const nine = [
+      'burstShots',
+      'cooldownTicks',
+      'idleTicks',
+      'magazine',
+      'phase',
+      'phaseTicks',
+      'reserve',
+      'scoped',
+      'spec',
+    ];
+    for (const id of WEAPON_IDS) expect(Object.keys(createWeapon(id)).sort()).toEqual(nine);
+    const step = stepWeapon(createWeapon('assault-rifle'), IDLE, createRng(1), () => 0);
+    expect(Object.keys(step).sort()).toEqual(['events', 'recoilKickDeg', 'scoped', 'shots']);
+  });
+
+  it('T-WCN-5: a forged state without spec throws a raw TypeError, not an InvariantError (F-WCN-5)', () => {
+    const forged = {} as unknown as WeaponState;
+    let caught: unknown = null;
+    try {
+      stepWeapon(forged, PRESS, createRng(1), () => 0);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(TypeError);
+    expect(caught).not.toBeInstanceOf(InvariantError);
+  });
+
+  it('T-WCD-2: a frozen weapon throws TypeError after the 32 spread draws and nothing else changes; never freeze', () => {
+    const frozen = Object.freeze(createWeapon('assault-rifle'));
+    const before = snapshot(frozen);
+    const counted = countingRng();
+    let caught: unknown = null;
+    try {
+      stepWeapon(frozen, PRESS, counted.rng, () => 0);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(TypeError);
+    expect(counted.draws()).toBe(32);
+    expect(snapshot(frozen)).toEqual(before);
+
+    // Control: the same command on an unfrozen weapon fires, so the throw above is caused by the freeze.
+    const control = createWeapon('assault-rifle');
+    expect(stepWeapon(control, PRESS, createRng(1), () => 0).shots.length).toBe(1);
+    expect(control.magazine).toBe(control.spec.magazineSize - 1);
+  });
+});

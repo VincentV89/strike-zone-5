@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { clone, goodContext, goodTemplate, properties, resource } from '../test/good-template.js';
 import type { CheckContext, TemplateChecker } from './check-types.js';
-import { CHECKERS, evaluateTemplate, formatViolations } from './evaluate.js';
+import { CHECKERS, evaluateTemplate, formatSeedGaps, formatViolations } from './evaluate.js';
 import {
   checkDestroyChain,
   checkHelperFunctions,
@@ -325,5 +325,96 @@ describe('evaluateTemplate (DD-SI-1, DP-3)', () => {
     });
     const result = evaluateTemplate(t, { mode: 'no-helpers' });
     expect(formatViolations(result.violations)).toBe('');
+  });
+});
+
+// T-SDSI-11 (security-design 4.4): which unlisted sets may be reported as seed gaps. Eligibility is
+// decided by the checker, the partition by evaluateTemplate. Each row is evaluated and counted.
+describe('seed-gap eligibility of IAM and helper violations (DS-SI-06, T-SDSI-11)', () => {
+  const deployStatements = (t: Json) => ((properties(t, 'DeployRolePolicy').PolicyDocument as Json).Statement as Json[]);
+
+  /** The set of IAM violations the statement adds, and which of them carry a seed-gap key. */
+  function iamOutcome(action: string | string[], resource = 'arn:x'): { codes: string[]; eligible: boolean[] } {
+    const t = broken((x) => deployStatements(x).push({ Action: action, Effect: 'Allow', Resource: resource }));
+    const added = checkIam(t, ctx).violations.filter((v) => v.code.startsWith('IAM_PARTIAL') || v.code.startsWith('IAM_RESOURCE_STAR'));
+    return { codes: added.map((v) => v.code), eligible: added.map((v) => v.seedGap === 'iamSets') };
+  }
+
+  it.each([
+    ['s3 partial wildcards only', ['s3:GetObject*', 's3:List*'], true],
+    ['upper-case service', ['S3:Abort*'], true],
+    ['s3 partial wildcard with a concrete s3 action', ['s3:Get*', 's3:PutObject'], true],
+    ['an iam action with a wildcard', ['iam:Pass*'], false],
+    ['an s3 wildcard together with kms', ['s3:GetObject*', 'kms:Decrypt'], false],
+    ['an s3 wildcard together with a service wildcard', ['s3:GetObject*', 's3:*'], false],
+    ['an sts wildcard', ['sts:Assume*'], false],
+    ['a lambda wildcard', ['lambda:Invoke*'], false],
+  ])('partial wildcard: %s', (_name, actions, eligible) => {
+    const outcome = iamOutcome(actions);
+    expect(outcome.codes).toContain('IAM_PARTIAL_WILDCARD_UNLISTED');
+    expect(outcome.eligible[outcome.codes.indexOf('IAM_PARTIAL_WILDCARD_UNLISTED')]).toBe(eligible);
+  });
+
+  it.each([
+    ['an unlisted s3 action on star', ['s3:ListAllMyBuckets'], true],
+    ['an unlisted cloudfront action on star', ['cloudfront:CreateInvalidation', 'cloudfront:ListInvalidations'], true],
+    ['an iam action on star', ['iam:PassRole'], false],
+    ['a kms action on star', ['kms:Decrypt'], false],
+    ['cloudfront with ec2 on star', ['cloudfront:GetInvalidation', 'ec2:DescribeVpcs'], false],
+  ])('Resource star: %s', (_name, actions, eligible) => {
+    const outcome = iamOutcome(actions, '*');
+    expect(outcome.codes).toContain('IAM_RESOURCE_STAR_UNLISTED');
+    expect(outcome.eligible[outcome.codes.indexOf('IAM_RESOURCE_STAR_UNLISTED')]).toBe(eligible);
+  });
+
+  it('never marks a full wildcard or an empty action list as eligible', () => {
+    for (const action of ['*', 's3:*']) {
+      const t = broken((x) => deployStatements(x).push({ Action: action, Effect: 'Allow', Resource: 'arn:x' }));
+      const star = checkIam(t, ctx).violations.filter((v) => v.code === 'IAM_ACTION_STAR');
+      expect(star.length).toBeGreaterThan(0);
+      expect(star.every((v) => v.seedGap === undefined)).toBe(true);
+    }
+  });
+
+  it('keeps a helper count above the ceiling hard, and one inside it soft', () => {
+    const withExtra = (extra: number) =>
+      broken((x) => {
+        for (let i = 0; i < extra; i += 1) (x.Resources as Json)[`CustomCDKBucketDeploymentExtra${i}`] = clone(resource(x, DEPLOY_FN));
+      });
+    // Good template has 2 functions, the mode allows 1 to 3. 3 extra gives 5 (plausible), 6 extra gives 8 (hard).
+    const soft = checkHelperFunctions(withExtra(3), ctx).violations.find((v) => v.code === 'HELPER_COUNT_OUT_OF_RANGE');
+    expect(soft?.seedGap).toBe('helperCount');
+    const hard = checkHelperFunctions(withExtra(6), ctx).violations.find((v) => v.code === 'HELPER_COUNT_OUT_OF_RANGE');
+    expect(hard).toBeDefined();
+    expect(hard?.seedGap).toBeUndefined();
+  });
+
+  it('keeps zero functions hard and an unknown prefix soft only for a plausible count', () => {
+    const none = checkHelperFunctions({ Resources: {} }, ctx).violations.find((v) => v.code === 'HELPER_COUNT_OUT_OF_RANGE');
+    expect(none?.seedGap).toBeUndefined();
+    const mystery = broken((x) => ((x.Resources as Json).Mystery = clone(resource(x, DEPLOY_FN))));
+    expect(checkHelperFunctions(mystery, ctx).violations.map((v) => v.seedGap)).toEqual(['helperPrefixes']);
+  });
+
+  it('partitions in evaluateTemplate: eligible and seed is soft, observed or ineligible is hard', () => {
+    const t = broken((x) => deployStatements(x).push({ Action: ['s3:Get*'], Effect: 'Allow', Resource: 'arn:x' }, { Action: ['iam:Pass*'], Effect: 'Allow', Resource: 'arn:x' }));
+    const seeded = evaluateTemplate(t, ctx);
+    expect(seeded.seedGaps.map((v) => v.code)).toEqual(['IAM_PARTIAL_WILDCARD_UNLISTED']);
+    expect(seeded.violations.map((v) => v.code)).toEqual(['IAM_PARTIAL_WILDCARD_UNLISTED']);
+    expect(formatSeedGaps(seeded.seedGaps)).toContain('SEED-GAP[iamSets]');
+    const observed = evaluateTemplate(t, { ...ctx, provenance: { helperCount: 'seed', helperPrefixes: 'seed', iamSets: 'observed', cacheId: 'seed' } });
+    expect(observed.seedGaps).toEqual([]);
+    expect(observed.violations.map((v) => v.code)).toEqual(['IAM_PARTIAL_WILDCARD_UNLISTED', 'IAM_PARTIAL_WILDCARD_UNLISTED']);
+  });
+
+  it('never makes a deprecated runtime or an empty evaluation soft, even with every key a seed', () => {
+    const allSeed = { ...ctx, provenance: { helperCount: 'seed', helperPrefixes: 'seed', iamSets: 'seed', cacheId: 'seed' } } as const;
+    const deprecated = broken((x) => (properties(x, DEPLOY_FN).Runtime = 'python3.9'));
+    const result = evaluateTemplate(deprecated, allSeed);
+    expect(result.violations.map((v) => v.code)).toContain('RUNTIME_DEPRECATED');
+    expect(result.seedGaps.map((v) => v.code)).not.toContain('RUNTIME_DEPRECATED');
+    const empty = evaluateTemplate({}, allSeed);
+    expect(empty.violations.some((v) => v.code === 'NOTHING_EVALUATED')).toBe(true);
+    expect(empty.seedGaps.some((v) => v.code === 'NOTHING_EVALUATED')).toBe(false);
   });
 });

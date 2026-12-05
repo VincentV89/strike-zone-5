@@ -1,4 +1,4 @@
-// Scan accounting rule (security-design 5.0). Every gating scan records what it evaluated,
+// Scan accounting rule. Every gating scan records what it evaluated,
 // what it skipped and why, and what it found. A skipped input is never counted as evaluated and
 // is itself a finding unless an approver-owned skip-list entry covers it.
 

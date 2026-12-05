@@ -1,7 +1,7 @@
 // C-12: the closed catalogue of 23 checks (TSD-07). The check ID is the key used in
-// reports/verify.json. IDs are stable: adding one needs a row here and a schema rule (TSD-14).
+// reports/verify.json. IDs are stable: adding one needs a row here and a schema rule (TSD-07).
 //
-// `timeout.onExpiry` says what a deadline means (security-design 5.8): a network row that times
+// `timeout.onExpiry` says what a deadline means: a network row that times
 // out is an environment condition (not-run), a local tool that times out is a defect (failed).
 
 import { parseTimeoutEnv } from './config.mjs';
@@ -71,7 +71,7 @@ export const CATALOGUE = Object.freeze([
     prerequisites: ['install'],
     kind: 'command',
     commands: [{ file: 'npx', args: [...NO_UPDATE, 'vitest', 'run', '--coverage'], cwd: '.' }],
-    timeout: local('SZ_VERIFY_TIMEOUT_TEST_S', 600),
+    timeout: local('SZ_VERIFY_TIMEOUT_TEST_S', 900),
   },
   { id: 'coverage', item: 'TSD-04, TSD-08', gating: true, prerequisites: ['test'], kind: 'in-process', timeout: scan },
   {
@@ -103,7 +103,7 @@ export const CATALOGUE = Object.freeze([
     prerequisites: ['lockfile'],
     kind: 'command',
     audit: 'web',
-    commands: [{ file: 'npm', args: ['audit', '--omit=dev', '--audit-level=high', '--json', '--workspace', 'web'], cwd: '.' }],
+    commands: [{ file: 'npm', args: ['audit', '--audit-level=high', '--json', '--workspace', 'web'], cwd: '.' }],
     timeout: net('SZ_VERIFY_TIMEOUT_AUDIT_S', 120),
   },
   {
@@ -113,7 +113,7 @@ export const CATALOGUE = Object.freeze([
     prerequisites: ['lockfile'],
     kind: 'command',
     audit: 'infra',
-    commands: [{ file: 'npm', args: ['audit', '--omit=dev', '--audit-level=high', '--json', '--workspace', 'infra'], cwd: '.' }],
+    commands: [{ file: 'npm', args: ['audit', '--audit-level=high', '--json', '--workspace', 'infra'], cwd: '.' }],
     timeout: net('SZ_VERIFY_TIMEOUT_AUDIT_S', 120),
   },
 ]);

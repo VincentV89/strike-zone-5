@@ -67,4 +67,22 @@ describe('stepper extremes (ST-4)', () => {
     const bound = frames * 1e-9 + 64 * Number.EPSILON * Math.max(1, inputTicks);
     expect(Math.abs(steps + stepper.discardedTicks + alpha - inputTicks)).toBeLessThanOrEqual(bound);
   });
+
+  // T-SCD-6: each ordering statement of advance() has a test that fails when only it is removed.
+  it('T-SCD-6a: the saturating min keeps the counter at MAX_SAFE_INTEGER after two huge frames', () => {
+    const stepper = new FixedStepper();
+    stepper.advance(Number.MAX_VALUE);
+    stepper.advance(Number.MAX_VALUE);
+    expect(stepper.discardedTicks).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it('T-SCD-6b: the final clamp keeps alpha at 0 or above when the epsilon rounds a step up', () => {
+    const stepper = new FixedStepper();
+    // 5e-10 ticks short of one tick: the epsilon (1e-9) still counts it as a whole tick, which
+    // would leave the accumulator at -5e-10 without the clamp.
+    const r = stepper.advance(STEP_MS * (1 - 5e-10));
+    expect(r.steps).toBe(1);
+    expect(r.alpha).toBe(0);
+    expect(Object.is(r.alpha, -0)).toBe(false);
+  });
 });

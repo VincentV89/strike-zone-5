@@ -86,3 +86,31 @@ describe('isOptionEnabled', () => {
     expect(isOptionEnabled(3 as unknown as ChoiceOption<number>)).toBe(false);
   });
 });
+
+describe('hang guard (T-SZD-05, PF-SZ-17)', () => {
+  // A hang guard, never performance evidence. No clock is read: the per-test timeout is the guard.
+  // Sized from measured cost: one call over 100,000 options about 10 ms, 10,000 calls over 20
+  // options about 9 ms, so the 2 s limit leaves about 80 times slack before coverage overhead.
+  it('resolves one call over 100,000 options and 10,000 calls over 20 options', () => {
+    const many: ChoiceOption<number>[] = [];
+    for (let i = 0; i < 100000; i++) {
+      many.push({ value: i, label: 'o' });
+    }
+    const big = resolveChoice(many, 99999);
+    expect(big.selectedIndex).toBe(99999);
+    expect(big.usedFallback).toBe(false);
+    expect(big.problems).toEqual([]);
+
+    const small: ChoiceOption<number>[] = [];
+    for (let i = 0; i < 20; i++) {
+      small.push({ value: i, label: 'o' });
+    }
+    let sum = 0;
+    for (let i = 0; i < 10000; i++) {
+      sum += resolveChoice(small, i % 20).selectedIndex ?? -1000000;
+    }
+    // 500 passes over indices 0 to 19 (sum 190 each): a positive result, so an empty or failing
+    // evaluation cannot pass.
+    expect(sum).toBe(95000);
+  }, 2000);
+});

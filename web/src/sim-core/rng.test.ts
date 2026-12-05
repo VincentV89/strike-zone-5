@@ -256,3 +256,39 @@ describe('argument errors (T-R7)', () => {
     expect(a.next()).toBe(b.next());
   });
 });
+
+describe('fork keys for the label shapes the project uses (T-NFR-SC-2)', () => {
+  function projectLabels(): string[] {
+    const labels = new Set<string>([
+      'assets',
+      'bot-spawns',
+      'noise',
+      'variation',
+      'player',
+      'spread',
+      'weapons',
+      'settings',
+      'harness',
+    ]);
+    for (let n = 1; n <= 64; n += 1) {
+      const padded = n < 10 ? '0' + n : String(n);
+      labels.add('bot-' + n);
+      labels.add('bot-' + padded);
+      labels.add('bot:' + n);
+      labels.add('texture:' + n);
+    }
+    return Array.from(labels);
+  }
+
+  it('gives pairwise distinct child keys under each of five parent keys', () => {
+    const labels = projectLabels();
+    // 9 names, bot-1 to bot-64 (64), bot-01 to bot-09 (9; bot-10 and up repeat the first shape),
+    // bot:1 to bot:64 (64) and texture:1 to texture:64 (64).
+    expect(labels.length).toBe(210);
+    for (const parent of [0, 1, 42, 4294967295, 123456789]) {
+      const keys = new Set<number>();
+      for (const label of labels) keys.add(childKey(parent, label));
+      expect(keys.size, 'parent ' + parent).toBe(labels.length);
+    }
+  });
+});

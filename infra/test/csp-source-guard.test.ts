@@ -6,7 +6,8 @@
 // construction and minified dependencies are not seen. A pass does not prove the CSP holds;
 // MS-SITE-CSP, a browser run against the deployed site, is the real test and is not run.
 //
-// When no file is evaluated the guard is skipped, which counts as not run, never as passed.
+// A guard that evaluates no file FAILS (SEC-SI-20, DS-SI-07). It is never skipped: a skipped test
+// exits 0, and the `test` row of verify has no skip handling, so a skip would read as passed.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -40,13 +41,14 @@ const files = [...(existsSync(indexHtml) ? [indexHtml] : []), ...collect(join(WE
 const rel = (file: string) => relative(REPO_ROOT, file).split('\\').join('/');
 
 describe('CSP source guard over the real web sources', () => {
-  it.skipIf(files.length === 0)('has no finding in web/index.html and web/src', () => {
+  it('has no finding in web/index.html and web/src', () => {
+    expect(files.length).toBeGreaterThan(0);
     const findings = files.flatMap((file) => scanCspSource(rel(file), readFileSync(file, 'utf8')));
     // File, line and rule id only. The matched text is never printed.
     expect(findings.map((f) => `${f.file}:${f.line} ${f.rule}`)).toEqual([]);
   });
 
-  it.skipIf(files.length === 0)('evaluated at least web/index.html', () => {
+  it('evaluated at least web/index.html', () => {
     expect(files.map(rel)).toContain('web/index.html');
   });
 });

@@ -1,0 +1,274 @@
+// createActorView, sync, prepare and dispose against a recording three (BR-AV-06, BR-AV-07,
+// BR-AV-61, BR-AV-62; GT-AV-1, GT-AV-11, GT-AV-12; SEC-AV-11, SEC-AV-13; T-AV-8, T-AV-9, T-AV-56 to
+// T-AV-58, T-AV-115, T-AV-120, T-AV-125, T-AV-129 to T-AV-131, T-AV-136). HELD: this file imports
+// `three` (README in this directory). Every three name used is recalled for 0.171.0.
+
+import { Group, InstancedMesh, Mesh } from 'three';
+import type { Object3D } from 'three';
+import { describe, expect, it } from 'vitest';
+import { ActorViewInitError } from './actor-errors';
+import { createActorView } from './actor-view.three';
+import type { SceneHost } from '../renderer/index.three';
+
+const MAP = 'desert-compound';
+const v3 = (x: number, y: number, z: number): { x: number; y: number; z: number } => ({ x, y, z });
+const HIGH = { effectDensity: 1, advancedEffects: true };
+
+function makeHost(): { host: SceneHost; actors: Group; effects: Group; viewModel: Group } {
+  const actors = new Group();
+  const effects = new Group();
+  const viewModel = new Group();
+  const host = { scene: new Group(), camera: new Group(), anchors: { actors, effects, viewModel } };
+  return { host: host as unknown as SceneHost, actors, effects, viewModel };
+}
+
+function view(tick: number, botX = 0, alive = true): Record<string, unknown> {
+  return {
+    tick,
+    phase: 'Combat',
+    mapId: MAP,
+    player: {
+      id: 'player',
+      pos: v3(0, 0, 0),
+      eye: v3(0, 1.65, 0),
+      velocity: v3(0, 0, 0),
+      yawDeg: 0,
+      pitchDeg: 0,
+      alive: true,
+      scoped: false,
+      grounded: true,
+      activeSlot: 1,
+      weapons: [
+        { id: 'assault-rifle', phase: 'ready' },
+        { id: 'pistol', phase: 'ready' },
+        { id: 'sniper', phase: 'ready' },
+      ],
+    },
+    bots: [{ id: 'bot-01', pos: v3(botX, 0, -10), facing: v3(0, 0, 1), state: 'Patrol', health: 100, alive }],
+  };
+}
+
+const create = (h: SceneHost, profile: unknown = HIGH): ReturnType<typeof createActorView> =>
+  createActorView(h, { mapId: MAP }, profile as { effectDensity: number; advancedEffects: boolean });
+
+function collect(root: Object3D, out: Object3D[] = []): Object3D[] {
+  out.push(root);
+  for (const c of root.children) collect(c, out);
+  return out;
+}
+
+function reasonOf(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (error) {
+    if (error instanceof ActorViewInitError) return error.reason;
+    return 'other';
+  }
+  return 'none';
+}
+
+describe('createActorView (GT-AV-1, GT-AV-12)', () => {
+  it('rejects a bad host, assets or profile with host-invalid before any object exists', () => {
+    const h = makeHost();
+    const bad: readonly (() => unknown)[] = [
+      () => createActorView(null as unknown as SceneHost, { mapId: MAP }, HIGH),
+      () => createActorView({} as unknown as SceneHost, { mapId: MAP }, HIGH),
+      () => createActorView(h.host, { mapId: '' }, HIGH),
+      () => createActorView(h.host, null as unknown as { mapId: string }, HIGH),
+      () => createActorView(h.host, { mapId: MAP }, null as unknown as typeof HIGH),
+    ];
+    for (const fn of bad) expect(reasonOf(fn)).toBe('host-invalid');
+    expect(h.actors.children.length + h.effects.children.length + h.viewModel.children.length).toBe(0);
+  });
+
+  it('a failure while building releases what was built and throws scene-build-failed', () => {
+    const h = makeHost();
+    let adds = 0;
+    const original = h.effects.add.bind(h.effects);
+    (h.effects as unknown as { add: (o: Object3D) => unknown }).add = (o: Object3D) => {
+      adds += 1;
+      if (adds === 3) throw new Error('host refused');
+      return original(o);
+    };
+    expect(reasonOf(() => create(h.host))).toBe('scene-build-failed');
+    expect(h.actors.children.length).toBe(0);
+    expect(h.viewModel.children.length).toBe(0);
+  });
+
+  it('an error never carries the received text', () => {
+    try {
+      createActorView({} as unknown as SceneHost, { mapId: MAP }, HIGH);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ActorViewInitError);
+      expect((error as Error).message).not.toContain('{}');
+    }
+  });
+});
+
+describe('sync (GT-AV-11, SEC-AV-13)', () => {
+  it('draws the bot rig from the frame and hides rigs past the roster', () => {
+    const h = makeHost();
+    const actor = create(h.host);
+    actor.sync(view(0, 1) as never, view(1, 1) as never, 1);
+    const first = h.actors.children[0];
+    expect(first?.visible).toBe(true);
+    expect(first?.position.x).toBe(1);
+    expect(h.actors.children[1]?.visible).toBe(false);
+  });
+
+  it('shows the active weapon group and hides the others', () => {
+    const h = makeHost();
+    const actor = create(h.host);
+    actor.sync(view(0) as never, view(1) as never, 1);
+    expect(h.viewModel.children.map((c) => c.visible)).toEqual([true, false, false]);
+  });
+
+  it('a player shot shows the view-model flash and the confirm follows a clean apply', () => {
+    const h = makeHost();
+    const actor = create(h.host);
+    actor.onEvents([{ type: 'ShotFired', tick: 5, shotId: 1, shooterId: 'player', weaponId: 'assault-rifle', origin: v3(0, 0, 0), dir: v3(0, 0, -1) }] as never);
+    actor.sync(view(5) as never, view(6) as never, 0.5);
+    const weapon = h.viewModel.children[0];
+    const flash = weapon?.children[weapon.children.length - 1];
+    expect(flash?.visible).toBe(true);
+  });
+
+  it('a throwing mark upload is repeated on the next frame although no new mark appeared (T-AV-115)', () => {
+    const h = makeHost();
+    const actor = create(h.host);
+    actor.onEvents([{ type: 'ShotImpact', tick: 5, shotId: 2, point: v3(1, 2, 3), normal: v3(0, 1, 0) }] as never);
+    const marks = collect(h.effects).find((o): o is InstancedMesh => o instanceof InstancedMesh && o.count !== undefined && o.frustumCulled === false);
+    expect(marks).toBeDefined();
+    const array = (marks as InstancedMesh).instanceMatrix.array as unknown as { set: (a: ArrayLike<number>) => void };
+    const realSet = array.set.bind(array);
+    let failed = false;
+    array.set = (a: ArrayLike<number>): void => {
+      if (!failed) {
+        failed = true;
+        throw new Error('upload failed');
+      }
+      realSet(a);
+    };
+    expect(() => actor.sync(view(5) as never, view(6) as never, 1)).toThrow();
+    expect(() => actor.sync(view(6) as never, view(7) as never, 1)).not.toThrow();
+    expect(failed).toBe(true);
+    expect((marks as InstancedMesh).instanceMatrix.array[13]).toBeCloseTo(2.012, 5);
+  });
+
+  it('applying the same frame twice gives the same objects (idempotent, T-AV-125)', () => {
+    const h = makeHost();
+    const actor = create(h.host);
+    actor.sync(view(0, 2) as never, view(1, 2) as never, 1);
+    const before = collect(h.actors).map((o) => [o.position.x, o.position.y, o.position.z, o.visible]);
+    actor.sync(view(0, 2) as never, view(1, 2) as never, 1);
+    const after = collect(h.actors).map((o) => [o.position.x, o.position.y, o.position.z, o.visible]);
+    expect(after).toEqual(before);
+  });
+
+  it('an unusable curr changes nothing and does not throw', () => {
+    const h = makeHost();
+    const actor = create(h.host);
+    actor.sync(view(0, 3) as never, view(1, 3) as never, 1);
+    const x = h.actors.children[0]?.position.x;
+    expect(() => actor.sync(null as never, null as never, 1)).not.toThrow();
+    expect(h.actors.children[0]?.position.x).toBe(x);
+    expect(actor.stats().framesSkipped).toBe(1);
+  });
+});
+
+describe('prepare (BR-AV-61)', () => {
+  it('raises every pooled object for the compile callback and restores visibility, also on a throw', () => {
+    const h = makeHost();
+    const actor = create(h.host);
+    const seen: boolean[] = [];
+    actor.prepare(() => {
+      for (const o of collect(h.actors)) if (o.name.startsWith('sz-bot-')) seen.push(o.visible);
+    });
+    expect(seen.length).toBe(20);
+    expect(seen.every((v) => v)).toBe(true);
+    expect(h.actors.children.every((c) => c.visible === false)).toBe(true);
+    expect(() => actor.prepare(() => { throw new Error('compile failed'); })).toThrow();
+    expect(h.actors.children.every((c) => c.visible === false)).toBe(true);
+  });
+
+  it('does nothing after dispose and ignores a non-function', () => {
+    const h = makeHost();
+    const actor = create(h.host);
+    actor.prepare(null as unknown as () => void);
+    actor.dispose();
+    let called = 0;
+    actor.prepare(() => { called += 1; });
+    expect(called).toBe(0);
+  });
+});
+
+describe('dispose (SEC-AV-11, GT-AV-12; T-AV-9, T-AV-58, T-AV-136)', () => {
+  it('removes only the unit objects, leaves the anchors, disposes every resource once and is idempotent', () => {
+    const h = makeHost();
+    const foreign = new Group();
+    h.effects.add(foreign);
+    const actor = create(h.host);
+    const counts = new Map<unknown, number>();
+    const wrap = (o: unknown): void => {
+      if (typeof o !== 'object' || o === null || counts.has(o)) return;
+      const target = o as { dispose?: () => void };
+      if (typeof target.dispose !== 'function') return;
+      counts.set(o, 0);
+      const original = target.dispose.bind(target);
+      target.dispose = () => {
+        counts.set(o, (counts.get(o) ?? 0) + 1);
+        original();
+      };
+    };
+    for (const root of [h.actors, h.effects, h.viewModel]) {
+      for (const o of collect(root)) {
+        if (o instanceof Mesh) {
+          wrap(o.geometry);
+          wrap(o.material);
+          wrap((o.material as { map?: unknown }).map);
+          if (o instanceof InstancedMesh) wrap(o);
+        }
+      }
+    }
+    actor.dispose();
+    expect(h.effects.children).toEqual([foreign]);
+    expect(h.actors.children.length).toBe(0);
+    expect(h.viewModel.children.length).toBe(0);
+    expect(counts.size).toBeGreaterThan(10);
+    for (const n of counts.values()) expect(n).toBe(1);
+    actor.dispose();
+    for (const n of counts.values()) expect(n).toBe(1);
+  });
+
+  it('a failing cleanup step is counted and does not stop the rest', () => {
+    const h = makeHost();
+    const actor = create(h.host);
+    const mesh = collect(h.actors).find((o): o is Mesh => o instanceof Mesh);
+    let others = 0;
+    (mesh?.geometry as { dispose: () => void }).dispose = () => { throw new Error('dispose failed'); };
+    for (const o of collect(h.viewModel)) {
+      if (o instanceof Mesh) {
+        const g = o.geometry as { dispose: () => void };
+        const original = g.dispose.bind(g);
+        g.dispose = () => { others += 1; original(); };
+      }
+    }
+    expect(() => actor.dispose()).not.toThrow();
+    expect(actor.stats().disposeFaults).toBeGreaterThan(0);
+    expect(others).toBeGreaterThan(0);
+  });
+
+  it('after dispose every method is a no-op and sync draws nothing', () => {
+    const h = makeHost();
+    const actor = create(h.host);
+    actor.dispose();
+    expect(() => {
+      actor.onEvents([] as never);
+      actor.sync(view(0) as never, view(1) as never, 1);
+      actor.reset();
+      actor.applyQuality(HIGH);
+      actor.setReducedMotion(true);
+    }).not.toThrow();
+    expect(actor.stats().framesApplied).toBe(0);
+  });
+});

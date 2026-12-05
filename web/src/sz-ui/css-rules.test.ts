@@ -11,15 +11,26 @@ import {
   TRANSITION_PROPERTIES,
   checkComponentCss,
   checkCssShape,
+  countEvaluatedSelectors,
 } from './css-rules';
 import { SzUiInvariantError } from './errors';
 import { getTokens } from './tokens';
 
-// Raw size ceilings (PF-SZ-10, AP-8). Reset at first code generation to the measured size plus 25
-// percent: tokens.css measured 2,440 characters, components.css 9,647. Raise one only with a
-// visible edit and a note in the code summary.
+// Raw size ceilings (PF-SZ-01, PF-SZ-02; amendment AM-SDD-SZ-2). Reset at first code generation to
+// the measured size plus 25 percent: tokens.css measured 2,440 characters, components.css 9,647.
+// Raise one only with a visible edit and a note in the code summary, and never above the
+// requirement bounds below (T-SZD-02).
 const TOKENS_CEILING = 3050;
 const COMPONENTS_CEILING = 12059;
+const TOKENS_BOUND = 3072;
+const COMPONENTS_BOUND = 12288;
+const GZIP_CEILING = 4096;
+
+/** Gzip size under the platform CompressionStream (no file name in the header, no Node import). */
+async function gzipSize(text: string): Promise<number> {
+  const source = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
+  return (await new Response(source).arrayBuffer()).byteLength;
+}
 
 const TOKEN_NAMES = [...getTokens().table.base.keys()];
 const PAIR_IDS = REQUIRED_PAIRS.map((pair) => pair.id);
@@ -39,17 +50,39 @@ const HASH = '#';
 const BS = String.fromCharCode(92);
 
 describe('the real stylesheets (TC-SZ-04)', () => {
+  // The size checks run first: they read two committed files of known size, so this is ordering
+  // hygiene for a clear failure message, not a hang risk.
+  it('T-SZD-01 stays under the raw size ceilings, and a failure names file, length and ceiling', () => {
+    expect(
+      tokensCss.length,
+      `tokens.css has ${tokensCss.length} characters, ceiling ${TOKENS_CEILING}`,
+    ).toBeLessThanOrEqual(TOKENS_CEILING);
+    expect(
+      componentsCss.length,
+      `components.css has ${componentsCss.length} characters, ceiling ${COMPONENTS_CEILING}`,
+    ).toBeLessThanOrEqual(COMPONENTS_CEILING);
+  });
+
+  it('T-SZD-02 never lets a ceiling constant exceed the requirement bound', () => {
+    expect(TOKENS_CEILING).toBeLessThanOrEqual(TOKENS_BOUND);
+    expect(COMPONENTS_CEILING).toBeLessThanOrEqual(COMPONENTS_BOUND);
+    expect(TOKENS_BOUND).toBe(3072);
+    expect(COMPONENTS_BOUND).toBe(12288);
+  });
+
+  it('T-SZD-06 keeps both sheets, concatenated, at most 4,096 bytes under gzip', async () => {
+    const size = await gzipSize(`${tokensCss}${componentsCss}`);
+    // A size above 1,000 proves the read was not empty (no vacuous pass).
+    expect(size, `gzip size ${size}`).toBeGreaterThan(1000);
+    expect(size, `gzip size ${size}, ceiling ${GZIP_CEILING}`).toBeLessThanOrEqual(GZIP_CEILING);
+  });
+
   it('components.css has zero violations', () => {
     expect(checkComponentCss(componentsCss, TOKEN_NAMES, PAIR_IDS)).toEqual([]);
   });
 
   it('tokens.css has no CSS-0 shape violation', () => {
     expect(checkCssShape(tokensCss)).toEqual([]);
-  });
-
-  it('stays under the raw size ceilings', () => {
-    expect(tokensCss.length).toBeLessThanOrEqual(TOKENS_CEILING);
-    expect(componentsCss.length).toBeLessThanOrEqual(COMPONENTS_CEILING);
   });
 
   it('evaluated something: the stylesheet has rules and uses the tokens', () => {
@@ -236,6 +269,71 @@ describe('each rule fires on a bad fixture and passes its look-alike', () => {
   it('CSS-16 no color-mix', () => {
     expect(rulesOf('.a { border-color: color-mix(in srgb, red, blue); }')).toContain('CSS-16');
     expect(rulesOf('.a { border-color: var(--sz-line); }')).not.toContain('CSS-16');
+  });
+});
+
+describe('CSS-17 selector complexity (T-SZD-03, T-SZD-04)', () => {
+  const HAS = (extra: string): boolean => rulesOf(extra).includes('CSS-17');
+  const MEDIA = '@media (min-width: 768px)';
+
+  // Each case is one fixture; `flagged` says whether CSS-17 must fire. Look-alikes that must pass
+  // sit next to the fixture they resemble.
+  const CASES: readonly { readonly css: string; readonly flagged: boolean }[] = [
+    { css: '.a .b .c { color: var(--sz-text); }', flagged: true },
+    { css: '.a .b { color: var(--sz-text); }', flagged: false },
+    { css: '.a > .b ~ .c { color: var(--sz-text); }', flagged: true },
+    { css: '.a > .b { color: var(--sz-text); }', flagged: false },
+    { css: '[data-x="a b"] .c { color: var(--sz-text); }', flagged: false },
+    { css: '* { color: var(--sz-text); }', flagged: true },
+    { css: '.a > * { color: var(--sz-text); }', flagged: true },
+    { css: '.a { color: var(--sz-text) !important; }', flagged: true },
+    { css: `${MEDIA} { .a .b .c { color: var(--sz-text); } }`, flagged: true },
+    { css: '.a, .b .c .d { color: var(--sz-text); }', flagged: true },
+    { css: ':where(a, button, input, select, textarea, [tabindex]):focus-visible { color: var(--sz-text); }', flagged: false },
+    { css: '.a:not(.b .c) .d { color: var(--sz-text); }', flagged: true },
+    { css: '.a:not(.b > .c) { color: var(--sz-text); }', flagged: true },
+    { css: '.a:not(.b), .a:is(.b, .c) .d { color: var(--sz-text); }', flagged: false },
+    { css: `${MEDIA} and (prefers-reduced-motion: reduce) { .a { color: var(--sz-text); } }`, flagged: false },
+    { css: '[data-x="a>b"] { color: var(--sz-text); }', flagged: false },
+  ];
+
+  it('T-SZD-03 flags the 16 fixtures that must fail and passes their look-alikes', () => {
+    expect(CASES).toHaveLength(16);
+    expect(CASES.filter((c) => c.flagged)).toHaveLength(9);
+    for (const entry of CASES) {
+      expect(HAS(entry.css), entry.css).toBe(entry.flagged);
+    }
+  });
+
+  it('T-SZD-03 evaluates the real stylesheet: at least 60 selectors, no finding', () => {
+    expect(countEvaluatedSelectors(componentsCss)).toBeGreaterThanOrEqual(60);
+    expect(checkComponentCss(componentsCss, TOKEN_NAMES, PAIR_IDS).filter((v) => v.rule === 'CSS-17')).toEqual([]);
+    expect(checkComponentCss(tokensCss, TOKEN_NAMES, PAIR_IDS).filter((v) => v.rule === 'CSS-17')).toEqual([]);
+  });
+
+  it('T-SZD-03 does not count an at-rule prelude as a selector', () => {
+    const css = `${MEDIA} and (prefers-reduced-motion: reduce) { .a { color: red; } }`;
+    expect(countEvaluatedSelectors(css)).toBe(1);
+  });
+
+  it('T-SZD-04 counts a :where list as one selector (guards the naive comma split)', () => {
+    const css = ':where(a, b) { color: red; }';
+    expect(css.slice(css.indexOf('(') + 1, css.indexOf(')')).split(',')).toHaveLength(2);
+    expect(countEvaluatedSelectors(css)).toBe(1);
+    expect(countEvaluatedSelectors('.a, .b { color: red; }')).toBe(2);
+  });
+
+  it('exempts the an+b argument of :nth-child but not a combinator in :not', () => {
+    expect(HAS('.a:nth-child(2n + 1) { color: var(--sz-text); }')).toBe(false);
+    expect(HAS('.a:not(:nth-child(2n + 1)) { color: var(--sz-text); }')).toBe(false);
+    expect(HAS('.a:not(.b + .c) { color: var(--sz-text); }')).toBe(true);
+  });
+
+  it('never throws for a hostile selector and reports a non-string input', () => {
+    for (const hostile of ['(', ')', '[', ']', '"', "'", '((((', '))))', '[[[[', '::::', '>>>>', '    ']) {
+      expect(Array.isArray(checkComponentCss(`${hostile} { color: red; }`, TOKEN_NAMES, PAIR_IDS))).toBe(true);
+    }
+    expect(() => countEvaluatedSelectors(5 as unknown as string)).toThrow(SzUiInvariantError);
   });
 });
 

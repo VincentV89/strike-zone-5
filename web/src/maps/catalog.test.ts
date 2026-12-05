@@ -178,17 +178,88 @@ describe('T-MP-9: the structural entry type', () => {
   });
 });
 
-describe('T-MP-8: shipping guard', () => {
-  it('every available entry has an empty validator report, and at least one is evaluated', () => {
+describe('T-MP-8: shipping guard (amended, BR-MP-M9)', () => {
+  it('every available entry has an empty validator report, getMap returns its own id, and the evaluated count equals mapCount()', () => {
     let evaluated = 0;
     for (const entry of MAP_CATALOG) {
       if (!entry.availability.available) continue;
-      const report = validateMap(getMap(entry.id));
+      const def = getMap(entry.id);
+      expect(def.id).toBe(entry.id);
+      const report = validateMap(def);
       evaluated += 1;
       expect(report.violations).toEqual([]);
+      expect(report.stats.skipped).toEqual([]);
     }
     expect(evaluated).toBeGreaterThanOrEqual(1);
-  }, 30000);
+    expect(evaluated).toBe(mapCount());
+  }, 60000);
+});
+
+describe('T-MPN-1: the shipped definitions are frozen all the way down (SEC-MPN-04)', () => {
+  it('walks every object of every available definition once, counts them, and finds each frozen', () => {
+    const seen = new Set<object>();
+    const unfrozen: string[] = [];
+    const walk = (value: unknown, path: string): void => {
+      if (typeof value !== 'object' || value === null || seen.has(value)) return;
+      seen.add(value);
+      if (!Object.isFrozen(value)) unfrozen.push(path);
+      for (const key of Object.keys(value)) walk((value as Record<string, unknown>)[key], path + '.' + key);
+    };
+    let definitions = 0;
+    for (const entry of MAP_CATALOG) {
+      if (!entry.availability.available) continue;
+      walk(getMap(entry.id), entry.id);
+      definitions += 1;
+    }
+    expect(definitions).toBe(mapCount());
+    // Desert Compound alone holds 641 distinct objects (measured at the requirements stage).
+    expect(seen.size).toBeGreaterThanOrEqual(600);
+    expect(unfrozen).toEqual([]);
+  });
+
+  it('the walk can fail: an unfrozen nested object is found by the same walk', () => {
+    const inner = { x: 1 };
+    const root = Object.freeze({ inner: Object.freeze({ deeper: inner }) });
+    const found: string[] = [];
+    const seen = new Set<object>();
+    const walk = (value: unknown, path: string): void => {
+      if (typeof value !== 'object' || value === null || seen.has(value)) return;
+      seen.add(value);
+      if (!Object.isFrozen(value)) found.push(path);
+      for (const key of Object.keys(value)) walk((value as Record<string, unknown>)[key], path + '.' + key);
+    };
+    walk(root, 'root');
+    expect(found).toEqual(['root.inner.deeper']);
+  });
+});
+
+describe('T-MPN-3: nine hostile ids never reach a message or a property key (SEC-MPN-03)', () => {
+  const NINE: readonly unknown[] = [
+    '__proto__',
+    'constructor',
+    'toString',
+    null,
+    undefined,
+    {},
+    Symbol('hostile'),
+    'desert-compound ',
+    10n,
+  ];
+
+  it('each gives unknown-id, the fixed message, a null map id, and is not a map id', () => {
+    let evaluated = 0;
+    for (const value of NINE) {
+      const error = thrown(() => getMap(value as MapId));
+      evaluated += 1;
+      expect(error).toBeInstanceOf(MapUnavailableError);
+      const e = error as MapUnavailableError;
+      expect(e.reason).toBe('unknown-id');
+      expect(e.mapId).toBeNull();
+      expect(e.message).toBe('map id is not known');
+      expect(isMapId(value)).toBe(false);
+    }
+    expect(evaluated).toBe(9);
+  });
 });
 
 describe('T-MP-89: player-visible text', () => {

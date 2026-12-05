@@ -1,5 +1,5 @@
-// All nine rows of the resolver (security-design 5.7), the no-publish flag (DA-SI-15) and the
-// real committed fixture. Every environment change goes through withEnv, which restores it.
+// Every row of the resolver (security-design 4.1, DS-SI-01 and DS-SI-02), the no-publish flag
+// (DA-SI-15) and the real committed fixture. Every environment change goes through withEnv, which restores it.
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -46,13 +46,28 @@ function codeOf(env: EnvView, fs: FsView, noPublish?: boolean): AssetPathErrorCo
   }
 }
 
+/** One literal per row of the resolver, so the code union and the rows cannot drift (T-SDSI-03). */
+const ALL_CODES: readonly AssetPathErrorCode[] = [
+  'PATH_WITHOUT_SKIP',
+  'SKIP_WITHOUT_PATH',
+  'SEAM_WITHOUT_NO_PUBLISH',
+  'PATH_NOT_ABSOLUTE',
+  'PATH_MISSING',
+  'PATH_NOT_DIRECTORY',
+  'INDEX_MISSING',
+  'INDEX_UNREADABLE',
+  'FIXTURE_MARKER_IN_DEPLOY',
+];
+
 describe('resolveSiteAssetPath: the four hook rows', () => {
   it('row 1: neither variable resolves web/dist from the repository root', () => {
     expect(resolveSiteAssetPath({}, ROOT, goodDist)).toBe(DIST);
   });
 
   it('row 2: both variables resolve the given absolute folder', () => {
-    expect(resolveSiteAssetPath({ SZ_SKIP_WEB_BUILD: '1', SZ_SITE_ASSET_PATH: SITE }, ROOT, goodSite())).toBe(SITE);
+    expect(
+      resolveSiteAssetPath({ SZ_SKIP_WEB_BUILD: '1', SZ_SITE_ASSET_PATH: SITE }, ROOT, goodSite(), { noPublish: true }),
+    ).toBe(SITE);
   });
 
   it('row 3: skip without a path is refused', () => {
@@ -73,25 +88,100 @@ describe('resolveSiteAssetPath: the four hook rows', () => {
 });
 
 describe('resolveSiteAssetPath: the folder checks', () => {
+  // These rows run with the flag set, so the folder checks are the ones that fire.
   const seam = (path: string): EnvView => ({ SZ_SKIP_WEB_BUILD: '1', SZ_SITE_ASSET_PATH: path });
 
   it('rejects a relative path (DD-SI-4)', () => {
-    expect(codeOf(seam('web/dist'), goodDist)).toBe('PATH_NOT_ABSOLUTE');
-    expect(codeOf(seam('./dist'), goodDist)).toBe('PATH_NOT_ABSOLUTE');
+    expect(codeOf(seam('web/dist'), goodDist, true)).toBe('PATH_NOT_ABSOLUTE');
+    expect(codeOf(seam('./dist'), goodDist, true)).toBe('PATH_NOT_ABSOLUTE');
   });
 
   it('rejects a folder that does not exist, so a missing web/dist is never an empty deploy', () => {
     expect(codeOf({}, memoryFs({}))).toBe('PATH_MISSING');
-    expect(codeOf(seam(SITE), memoryFs({}))).toBe('PATH_MISSING');
+    expect(codeOf(seam(SITE), memoryFs({}), true)).toBe('PATH_MISSING');
   });
 
   it('rejects a path that is a file', () => {
-    expect(codeOf(seam(SITE), memoryFs({ [SITE]: 'text' }))).toBe('PATH_NOT_DIRECTORY');
+    expect(codeOf(seam(SITE), memoryFs({ [SITE]: 'text' }), true)).toBe('PATH_NOT_DIRECTORY');
   });
 
   it('rejects an empty directory and a directory with no index.html', () => {
     expect(codeOf({}, memoryFs({ [DIST]: null }))).toBe('INDEX_MISSING');
-    expect(codeOf(seam(SITE), memoryFs({ [SITE]: null, [join(SITE, 'app.js')]: 'x' }))).toBe('INDEX_MISSING');
+    expect(codeOf(seam(SITE), memoryFs({ [SITE]: null, [join(SITE, 'app.js')]: 'x' }), true)).toBe('INDEX_MISSING');
+  });
+
+  it('rejects an index.html that cannot be read, without echoing the library message (DS-SI-02)', () => {
+    const unreadable: FsView = {
+      exists: (p) => p === DIST || p === join(DIST, 'index.html'),
+      isDirectory: (p) => p === DIST,
+      readText: () => {
+        throw new Error('EACCES: permission denied, open /secret/location/index.html');
+      },
+    };
+    expect(codeOf({}, unreadable)).toBe('INDEX_UNREADABLE');
+    try {
+      resolveSiteAssetPath({}, ROOT, unreadable);
+    } catch (error) {
+      expect((error as Error).message).not.toContain('secret');
+      expect((error as Error).message).not.toContain('EACCES');
+    }
+  });
+});
+
+describe('resolveSiteAssetPath: the seam pair needs the flag, whatever the folder holds (DS-SI-01)', () => {
+  const seam = (path: string): EnvView => ({ SZ_SKIP_WEB_BUILD: '1', SZ_SITE_ASSET_PATH: path });
+  const staleDist = memoryFs({ [SITE]: null, [join(SITE, 'index.html')]: '<html>an old real build</html>' });
+
+  it('refuses a stale pair on a real-looking folder without the flag (the committed gap)', () => {
+    expect(codeOf(seam(SITE), staleDist)).toBe('SEAM_WITHOUT_NO_PUBLISH');
+    expect(codeOf(seam(SITE), staleDist, false)).toBe('SEAM_WITHOUT_NO_PUBLISH');
+  });
+
+  it('accepts the same pair with the flag', () => {
+    expect(codeOf(seam(SITE), staleDist, true)).toBe('no error');
+  });
+
+  it('evaluates the flag before the path checks (a relative path without the flag is a seam error)', () => {
+    expect(codeOf(seam('relative/dir'), goodDist)).toBe('SEAM_WITHOUT_NO_PUBLISH');
+    expect(codeOf(seam('relative/dir'), goodDist, true)).toBe('PATH_NOT_ABSOLUTE');
+  });
+
+  it('keeps the matrix rows first: a path without skip never reaches the flag check', () => {
+    expect(codeOf({ SZ_SITE_ASSET_PATH: SITE }, staleDist, true)).toBe('PATH_WITHOUT_SKIP');
+    expect(codeOf({ SZ_SKIP_WEB_BUILD: '1' }, staleDist, true)).toBe('SKIP_WITHOUT_PATH');
+  });
+
+  it('treats the flag alone as harmless: web/dist still resolves, and the marker rule still applies', () => {
+    expect(codeOf({}, goodDist, true)).toBe('no error');
+    const markerDist = memoryFs({ [DIST]: null, [join(DIST, 'index.html')]: MARKER });
+    expect(codeOf({}, markerDist, true)).toBe('FIXTURE_MARKER_IN_DEPLOY');
+  });
+
+  it('has exactly the nine codes of the design, and not the removed one (T-SDSI-01, T-SDSI-03)', () => {
+    // Every row above names a code from this list; a code that no row can reach would fail below.
+    const reached = new Set<AssetPathErrorCode>();
+    const record = (env: EnvView, fs: FsView, noPublish?: boolean) => {
+      const code = codeOf(env, fs, noPublish);
+      if (code !== 'no error') reached.add(code);
+    };
+    record({ SZ_SITE_ASSET_PATH: SITE }, staleDist);
+    record({ SZ_SKIP_WEB_BUILD: '1' }, staleDist);
+    record(seam(SITE), staleDist);
+    record(seam('relative'), staleDist, true);
+    record({}, memoryFs({}));
+    record({}, memoryFs({ [DIST]: 'text' }));
+    record({}, memoryFs({ [DIST]: null }));
+    record({}, {
+      exists: () => true,
+      isDirectory: () => true,
+      readText: () => {
+        throw new Error('x');
+      },
+    });
+    record({}, memoryFs({ [DIST]: null, [join(DIST, 'index.html')]: MARKER }));
+    expect([...reached].sort()).toEqual([...ALL_CODES].sort());
+    expect(ALL_CODES).toHaveLength(9);
+    expect(ALL_CODES as readonly string[]).not.toContain('FIXTURE_WITHOUT_NO_PUBLISH');
   });
 });
 
@@ -105,16 +195,16 @@ describe('resolveSiteAssetPath: the synth fixture marker (SEC-SI-10 d, DA-SI-15)
   });
 
   it('refuses the marker with the seam pair but without the no-publish flag (the stale shell case)', () => {
-    expect(codeOf(seam(SITE), goodSite(MARKER))).toBe('FIXTURE_WITHOUT_NO_PUBLISH');
-    expect(codeOf(seam(SITE), goodSite(MARKER), false)).toBe('FIXTURE_WITHOUT_NO_PUBLISH');
+    expect(codeOf(seam(SITE), goodSite(MARKER))).toBe('SEAM_WITHOUT_NO_PUBLISH');
+    expect(codeOf(seam(SITE), goodSite(MARKER), false)).toBe('SEAM_WITHOUT_NO_PUBLISH');
   });
 
   it('accepts the marker only with the seam pair and the no-publish flag', () => {
     expect(codeOf(seam(SITE), goodSite(MARKER), true)).toBe('no error');
   });
 
-  it('accepts a real folder with the seam pair whether or not the flag is set', () => {
-    expect(codeOf(seam(SITE), goodSite())).toBe('no error');
+  it('accepts a real folder with the seam pair only when the flag is set', () => {
+    expect(codeOf(seam(SITE), goodSite())).toBe('SEAM_WITHOUT_NO_PUBLISH');
     expect(codeOf(seam(SITE), goodSite(), true)).toBe('no error');
   });
 });
@@ -127,17 +217,26 @@ describe('resolveSiteAssetPath: messages (DD-SI-11)', () => {
       [{ SZ_SKIP_WEB_BUILD: '1', SZ_SITE_ASSET_PATH: odd }, memoryFs({})],
       [{ SZ_SKIP_WEB_BUILD: '1', SZ_SITE_ASSET_PATH: odd }, memoryFs({ [odd]: 'file' })],
       [{ SZ_SKIP_WEB_BUILD: '1', SZ_SITE_ASSET_PATH: odd }, memoryFs({ [odd]: null })],
-      [{ SZ_SKIP_WEB_BUILD: '1', SZ_SITE_ASSET_PATH: odd }, memoryFs({ [odd]: null, [join(odd, 'index.html')]: MARKER })],
     ];
     for (const [env, fs] of cases) {
-      expect(() => resolveSiteAssetPath(env, ROOT, fs)).toThrow(AssetPathError);
+      // The flag is set so the folder rows are reached; the flag row is covered above.
+      expect(() => resolveSiteAssetPath(env, ROOT, fs, { noPublish: true })).toThrow(AssetPathError);
       try {
-        resolveSiteAssetPath(env, ROOT, fs);
+        resolveSiteAssetPath(env, ROOT, fs, { noPublish: true });
       } catch (error) {
         expect((error as Error).message).not.toContain('odd-folder-name');
       }
     }
     expect(() => resolveSiteAssetPath({ SZ_SITE_ASSET_PATH: odd }, ROOT, memoryFs({}))).toThrow(/SZ_SITE_ASSET_PATH/);
+    // The seam-without-flag message names the variables and the flag, never the path value.
+    try {
+      resolveSiteAssetPath({ SZ_SKIP_WEB_BUILD: '1', SZ_SITE_ASSET_PATH: odd }, ROOT, memoryFs({}));
+      expect.unreachable('the pair without the flag must be refused');
+    } catch (error) {
+      expect((error as AssetPathError).code).toBe('SEAM_WITHOUT_NO_PUBLISH');
+      expect((error as Error).message).not.toContain('odd-folder-name');
+      expect((error as Error).message).toContain('sz-no-publish');
+    }
   });
 });
 
@@ -167,7 +266,7 @@ describe('the committed fixture folder', () => {
   });
 
   it('is refused with the seam pair alone and accepted with the no-publish flag', () => {
-    expect(codeOf(seam, real)).toBe('FIXTURE_WITHOUT_NO_PUBLISH');
+    expect(codeOf(seam, real)).toBe('SEAM_WITHOUT_NO_PUBLISH');
     expect(codeOf(seam, real, true)).toBe('no error');
   });
 

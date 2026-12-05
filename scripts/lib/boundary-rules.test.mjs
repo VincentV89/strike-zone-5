@@ -71,6 +71,12 @@ describe('generated boundary rules (TSD-05)', () => {
     const names = ban.rules['no-restricted-imports'][1].paths.map((p) => p.name);
     for (const m of ['http', 'node:https', 'node:http2', 'net', 'node:dgram', 'dns', 'node:tls']) expect(names).toContain(m);
   });
+
+  it('bans the network globals in scripts', () => {
+    const ban = buildScriptNetworkBan();
+    const globalNames = ban.rules['no-restricted-globals'].slice(1).map((g) => g.name);
+    expect(globalNames).toEqual(['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource']);
+  });
 });
 
 describe('layer table and config files', () => {
@@ -94,7 +100,7 @@ describe('layer table and config files', () => {
     }
     expect(loadConfig(root, 'scan-limits').value.skipList).toEqual([]);
     expect(loadConfig(root, 'scan-limits').value.maxTextFileBytes).toBe(64 * 1024 * 1024);
-    expect(loadConfig(root, 'version-floors').value).toEqual({ 'aws-cdk-lib': '2.156.0' });
+    expect(loadConfig(root, 'version-floors').value).toEqual({ 'aws-cdk-lib': '2.156.0', vite: '5.4.12' });
   });
   it('rejects malformed config: floors that are not exact, a missing file, bad scope entries', () => {
     expect(loadConfig('/nonexistent-root', 'layers').ok).toBe(false);

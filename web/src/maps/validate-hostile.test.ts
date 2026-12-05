@@ -333,3 +333,146 @@ describe('T-MP-86: the view isolates the caller object', () => {
     expect(calls).toBe(0);
   });
 });
+
+describe('T-MPN-2: the caller object is read once per field and never through get (SEC-MPN-05)', () => {
+  it('a recording proxy sees one descriptor read per top-level field, no get call, and the report is valid', () => {
+    const plain = fresh();
+    const descriptorReads: Record<string, number> = {};
+    let gets = 0;
+    const proxy = new Proxy(plain, {
+      getOwnPropertyDescriptor(target, key) {
+        descriptorReads[String(key)] = (descriptorReads[String(key)] ?? 0) + 1;
+        return Object.getOwnPropertyDescriptor(target, key);
+      },
+      get(target, key, receiver) {
+        gets += 1;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const report = validateMap(proxy as unknown as MapDefinition);
+    expect(report.violations).toEqual([]);
+    expect(report.stats.skipped).toEqual([]);
+    const fields = ['id', 'displayName', 'solids', 'bounds', 'playerSpawns', 'botSpawns', 'navNodes', 'landmarks', 'lighting', 'materials'];
+    for (const field of fields) expect(descriptorReads[field], field).toBe(1);
+    expect(Object.keys(descriptorReads).sort()).toEqual([...fields].sort());
+    expect(gets).toBe(0);
+  }, 30000);
+
+  it('control: a plain read of the same proxy is counted, so the recorder can see a get call', () => {
+    let gets = 0;
+    const proxy = new Proxy(fresh(), {
+      get(target, key, receiver) {
+        gets += 1;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    expect(proxy.id).toBe('desert-compound');
+    expect(gets).toBe(1);
+  });
+});
+
+describe('T-MPD-2: accessor fields (F-MPD-2)', () => {
+  const accessor = (def: Loose, field: string): Loose => {
+    const value = def[field];
+    Object.defineProperty(def, field, { get: () => value, enumerable: true, configurable: true });
+    return def;
+  };
+
+  it('an accessor landmarks reads as absent: landmark-missing, the report is not valid, nothing is thrown', () => {
+    const { report, errors } = safe(accessor(fresh(), 'landmarks'));
+    expect(errors).toEqual([]);
+    expect(report).not.toBeNull();
+    const codes = codesOf(report as MapIntegrityReport);
+    expect(codes.filter((c) => c === 'landmark-missing').length).toBe(3);
+    expect(codes).not.toContain('def-shape');
+    expect((report as MapIntegrityReport).violations.length).toBeGreaterThan(0);
+  }, 30000);
+
+  it('an accessor solids gives def-shape and skips the later steps', () => {
+    const { report, errors } = safe(accessor(fresh(), 'solids'));
+    expect(errors).toEqual([]);
+    const codes = codesOf(report as MapIntegrityReport);
+    expect(codes).toContain('def-shape');
+    expect((report as MapIntegrityReport).stats.skipped.length).toBeGreaterThan(0);
+  });
+});
+
+describe('T-MPD-1: the pair budget skips the graph and the features (GT-MPD-4)', () => {
+  // An open map keeps every node clear and supported, so only the pair count can block the graph.
+  // Nodes sit in clusters on a 1 m grid. A cluster spans at most 6 m by 5 m, so all its pairs are
+  // within 10 m; clusters are 17 m apart, so no pair crosses clusters.
+  const openMap = (sizes: readonly number[]): Loose => {
+    const d = fresh();
+    d.solids = (d.solids as { tag: string }[]).filter((s) => s.tag === 'floor' || s.tag === 'boundary');
+    const nodes: Loose[] = [];
+    sizes.forEach((size, cluster) => {
+      const x0 = -28 + (cluster % 4) * 17;
+      const z0 = cluster < 4 ? -26 : 0;
+      for (let i = 0; i < size; i += 1) {
+        nodes.push({ id: nodes.length, pos: { x: x0 + (i % 7), y: 0, z: z0 + Math.floor(i / 7) }, region: 'r' + (cluster % 6) });
+      }
+    });
+    d.navNodes = nodes;
+    return d;
+  };
+  const pairCount = (d: Loose): number => {
+    const nodes = d.navNodes as { pos: { x: number; y: number; z: number } }[];
+    let pairs = 0;
+    for (let a = 0; a < nodes.length; a += 1) {
+      for (let b = a + 1; b < nodes.length; b += 1) {
+        const p = nodes[a]?.pos as { x: number; y: number; z: number };
+        const q = nodes[b]?.pos as { x: number; y: number; z: number };
+        const dx = p.x - q.x;
+        const dy = p.y - q.y;
+        const dz = p.z - q.z;
+        if (dx * dx + dy * dy + dz * dz <= 10 * 10) pairs += 1;
+      }
+    }
+    return pairs;
+  };
+
+  it('4,101 pairs give pair-budget and skip the graph and the features; 4,084 pairs do not', () => {
+    const over = openMap([39, 36, 36, 36, 36, 36, 21]);
+    const under = openMap([38, 36, 36, 36, 36, 36, 22]);
+    expect((over.navNodes as unknown[]).length).toBe(240);
+    expect((under.navNodes as unknown[]).length).toBe(240);
+    // Fixture checks: the first is over the limit and the control is under it.
+    expect(pairCount(over)).toBe(4101);
+    expect(pairCount(under)).toBe(4084);
+    expect(MAP_LIMITS.MAX_NODE_LIST).toBe(240);
+
+    const overReport = validateMap(over as unknown as MapDefinition);
+    expect(codesOf(overReport)).toContain('pair-budget');
+    expect(codesOf(overReport)).not.toContain('node-blocked');
+    expect(codesOf(overReport)).not.toContain('node-unsupported');
+    expect(overReport.stats.skipped).toEqual(['graph', 'features']);
+    expect(overReport.stats.candidatePairs).toBe(pairCount(over));
+    expect(overReport.stats.links).toBeNull();
+
+    const underReport = validateMap(under as unknown as MapDefinition);
+    expect(codesOf(underReport)).not.toContain('pair-budget');
+    expect(underReport.stats.candidatePairs).toBe(pairCount(under));
+    expect(underReport.stats.skipped).not.toContain('graph');
+  }, 60000);
+});
+
+describe('T-MP-94: a declared node count over the graph limit skips G5 through the data seam (4.1)', () => {
+  const withDeclared = (nodes: number) => ({
+    ...REAL_STEPS,
+    data: (def: unknown, acc: Parameters<typeof readView>[1]) => {
+      const view = readView(def, acc);
+      return { ...view, counts: { ...view.counts, nodes } };
+    },
+  });
+
+  it('1,025 gives node-count and a skipped graph and features; 1,024 does not skip the graph', () => {
+    const over = runValidation(DESERT_COMPOUND, withDeclared(1025), REAL_DEPS);
+    expect(codesOf(over)).toContain('node-count');
+    expect(over.stats.skipped).toEqual(['graph', 'features']);
+    expect(over.stats.nodes).toBe(1025);
+
+    const edge = runValidation(DESERT_COMPOUND, withDeclared(1024), REAL_DEPS);
+    expect(edge.stats.skipped).not.toContain('graph');
+    expect(edge.stats.nodes).toBe(1024);
+  }, 30000);
+});

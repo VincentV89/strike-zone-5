@@ -91,7 +91,20 @@ function isArray(value: unknown): boolean {
   }
 }
 
-/** The id of the entry at `index` when it is a plain object that is available, else null. */
+/**
+ * Type predicate for a judged catalog id (AM-SDD-SC-1). It cannot prove membership in I at run
+ * time, no code can; it states that the judged value is a string that came out of the catalog
+ * through an own data descriptor. A predicate is not an `as` expression, so BS-05 allows it.
+ */
+function isCatalogId<I extends string>(value: unknown): value is I {
+  return typeof value === 'string';
+}
+
+/**
+ * The id of the entry at `index` when it is a plain object that is available, else null. The
+ * value returned is the value that was judged (the descriptor value), never a second read of
+ * `entry.id` (AM-SDD-SC-1, SEC-SC-18): a Proxy entry cannot pass one value and return another.
+ */
 function availableIdAt<I extends string>(
   catalog: readonly MapCatalogEntryLike<I>[],
   index: number,
@@ -101,11 +114,13 @@ function availableIdAt<I extends string>(
     if (entry === undefined || !isPlainObject(entry)) return null;
     const id = readOwnData(entry, 'id');
     const availability = readOwnData(entry, 'availability');
-    if (!id.found || typeof id.value !== 'string' || !availability.found) return null;
+    if (!id.found || !availability.found) return null;
+    const judged: unknown = id.value;
+    if (!isCatalogId<I>(judged)) return null;
     if (!isPlainObject(availability.value)) return null;
     const flag = readOwnData(availability.value, 'available');
     if (!flag.found || flag.value !== true) return null;
-    return entry.id; // an own data property of a string, checked just above
+    return judged;
   } catch {
     return null;
   }

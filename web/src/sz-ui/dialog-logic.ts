@@ -18,6 +18,8 @@ export interface DialogLike {
   readonly isConnected: boolean;
   readonly open: boolean;
   showModal(): void;
+  /** Plain (non-modal) open, used only as the fallback of openWithFallback. */
+  show?(): void;
   close(): void;
 }
 
@@ -128,6 +130,29 @@ export function openDialog(dialog: DialogLike): boolean {
     return dialog.open === true;
   } catch {
     return false;
+  }
+}
+
+export type OpenResult = 'modal' | 'plain' | 'failed';
+
+/**
+ * Opens the dialog modally and, when that fails, plainly (AM-SDD-SZ-12). Never throws. A plain
+ * dialog is visible and its buttons work, but a non-modal dialog is recalled not to fire `cancel`
+ * on Esc, so Esc-to-resume is lost in that mode (decided only by MS-SZ-1). `failed` leaves an
+ * invisible dialog: prevention is a platform probe one level up (OB-SDD-SZ-6, residual RR-SZ-8).
+ */
+export function openWithFallback(dialog: DialogLike): OpenResult {
+  if (openDialog(dialog)) {
+    return 'modal';
+  }
+  try {
+    if (!dialog.isConnected || typeof dialog.show !== 'function') {
+      return 'failed';
+    }
+    dialog.show();
+    return dialog.open === true ? 'plain' : 'failed';
+  } catch {
+    return 'failed';
   }
 }
 
