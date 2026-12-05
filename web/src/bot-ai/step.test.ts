@@ -3,17 +3,15 @@
 // threw is inert, a re-entrant call is rejected), the dead path, the call caps and hostile contexts.
 
 import { describe, expect, it } from 'vitest';
-import { EventLog, InvariantError, isSimEvent } from '../sim-core/index';
+import { EventLog, InvariantError, createRng, isSimEvent } from '../sim-core/index';
 import { BOT_LIMITS } from './bot-config';
 import { botView, debugCounters } from './bot-instance';
-import { stepBot as stepBotBarrel } from './index';
-import { createRng } from '../sim-core/index';
 import type { Aabb, SimEvent, Vec3 } from '../sim-core/index';
 import { COLLISION_CONFIG, createCollisionWorld } from '../world-collision/index';
 import type { CollisionWorld } from '../world-collision/index';
 import { NAV_CONFIG, buildNavGraph } from '../navigation/index';
 import type { NavGraph } from '../navigation/index';
-import { createBot, drainShots, stepBot } from './index';
+import { createBot, drainShots, stepBot, stepBot as stepBotBarrel } from './index';
 import type { BotContext, BotInstance, BotMode, BotView, DifficultyId, NoiseEvent } from './index';
 import { brain } from './bot-instance';
 import type { MutableBot } from './bot-instance';

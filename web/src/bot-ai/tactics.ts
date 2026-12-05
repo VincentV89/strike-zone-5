@@ -43,12 +43,14 @@ function rayBudget(bot: MutableBot, tc: TickCtx, target: TargetReading): number 
 
 /**
  * The point a class C state looks at (AM-DSN-BA-6a, SEC-BAN-06). While the player is seen this
- * tick the bot looks at the true position; between sightings it looks at the last known position,
- * so facing does not reveal where a hidden player is. lastKnownPos is never null in a class C state
- * (they are entered through a sighting); the null branch keeps the function total.
+ * tick the bot looks at the true position; between sightings it looks at the last known position.
+ * The memory of a sighting ends after memoryTicks (step.ts) while Flank and TakeCover can outlast
+ * it, so lastKnownPos can be null in a class C state. The null case fails closed: no look point
+ * (null), so the caller turns toward its own movement or holds its facing. The true position is
+ * never the fallback, because it would tell the facing where a hidden player is.
  */
-export function facingPoint(bot: MutableBot, tc: TickCtx, target: TargetReading): Vec3 {
-  if (bot.lastSeenTick === tc.tick || bot.lastKnownPos === null) return target.pos;
+export function facingPoint(bot: MutableBot, tc: TickCtx, target: TargetReading): Vec3 | null {
+  if (bot.lastSeenTick === tc.tick) return target.pos;
   return bot.lastKnownPos;
 }
 
@@ -228,7 +230,8 @@ export function takeCoverStep(
 ): BotState | null {
   if (bot.phase === 'moving') {
     if (tc.replan && replan(bot, tc) === 'abandon') return 'Engage';
-    const moved = followRoute(bot, tc, BOT_CONFIG.pursuitSpeed, target.ok ? facingPoint(bot, tc, target) : null);
+    const look = target.ok ? facingPoint(bot, tc, target) : null;
+    const moved = followRoute(bot, tc, BOT_CONFIG.pursuitSpeed, look);
     if (moved === 'abandon') return 'Engage';
     if (moved === 'moving') return null;
     clearRoute(bot);
@@ -262,7 +265,8 @@ export function takeCoverStep(
 /** One tick of Flank (BR-BA-44). Routine replans are skipped: a replan would find the direct route. */
 export function flankStep(bot: MutableBot, tc: TickCtx, target: TargetReading): BotState | null {
   if (tc.tick - bot.flankStartTick >= BOT_CONFIG.flank.maxTicks) return 'Engage';
-  const moved = followRoute(bot, tc, BOT_CONFIG.pursuitSpeed, target.ok ? facingPoint(bot, tc, target) : null);
+  const look = target.ok ? facingPoint(bot, tc, target) : null;
+  const moved = followRoute(bot, tc, BOT_CONFIG.pursuitSpeed, look);
   return moved === 'moving' ? null : 'Engage';
 }
 

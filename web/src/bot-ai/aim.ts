@@ -71,7 +71,7 @@ export function perturbAim(bot: MutableBot, axis: Vec3): Vec3 {
   return ok ? v : axis;
 }
 
-/** The two time terms of the fire gate: the reaction delay has passed and no burst pause runs (D-BA-12). */
+/** The two time terms of the fire gate: reaction delay passed, no burst pause (D-BA-12). */
 export function fireDue(bot: MutableBot, tick: number): boolean {
   const contact = bot.contactTick === null ? tick : bot.contactTick;
   return tick >= contact + bot.ticks.reactionTicks && tick >= bot.pauseUntilTick;

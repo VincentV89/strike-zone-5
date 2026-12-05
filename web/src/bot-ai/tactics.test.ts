@@ -647,7 +647,7 @@ interface RosterRun {
   readonly gateRejects: number;
 }
 
-function runRoster(seed: number, schedule: Schedule): RosterRun {
+function runRoster(seed: number, schedule: Schedule, damage: 'm2' | 'all' = 'm2'): RosterRun {
   const runtime = buildMapRuntime(getMap('desert-compound'));
   const sees = (spawn: Vec3): Vec3[] =>
     runtime.graph.nodes
@@ -683,7 +683,12 @@ function runRoster(seed: number, schedule: Schedule): RosterRun {
   const engaged = new Set<number>();
   for (let t = 0; t < 1800; t++) {
     log.drain();
-    if (t % 10 === 0 && t % 200 < 120) bots[Math.floor(t / 10) % 20]?.applyDamage(3, 0);
+    if (damage === 'm2') {
+      if (t % 10 === 0 && t % 200 < 120) bots[Math.floor(t / 10) % 20]?.applyDamage(3, 0);
+    } else if (t % 120 === 60) {
+      // Adversarial control: every bot is damaged on the same tick, so every bot rolls for cover.
+      for (const bot of bots) bot.applyDamage(1, 0);
+    }
     const others = bots.map((b) => botView(b));
     let tickFlank = 0;
     let tickHidden = 0;
@@ -732,7 +737,7 @@ describe('the replan gate on a mass sighting (AM-DSN-BA-2; T-BAN-9, T-BAD-4, T-B
     expect(Math.max(...runs.map((run) => run.maxReplanBotsPerTick))).toBe(20);
   }, 30000);
 
-  it('T-BAD-4 a producer that never sets replan gives no flank search and no hidden-node search from tactic choice, and the bots still shoot', () => {
+  it('T-BAD-4 a producer that never sets replan gives no flank search and the bots still shoot', () => {
     const runs = [1, 2, 3].map((seed) => runRoster(seed, 'never'));
     for (const run of runs) {
       expect(run.flank).toBe(0);
@@ -744,6 +749,14 @@ describe('the replan gate on a mass sighting (AM-DSN-BA-2; T-BAN-9, T-BAD-4, T-B
     const runs = [1, 2, 3].map((seed) => runRoster(seed, 'staggered'));
     for (const run of runs) expect(run.maxHiddenPerTick).toBeLessThanOrEqual(3);
     expect(runs.reduce((n, run) => n + run.hidden, 0)).toBeGreaterThanOrEqual(60);
+  }, 30000);
+
+  it('T-BAD-8 control: damaging every bot on one tick does show 10 or more hidden-node searches in that tick', () => {
+    // Hidden-node searches are bounded by their triggers (one damaged bot per tick, a 120-tick
+    // lockout), not by the replan gate, so this is the case that proves the proxy above can fail.
+    const runs = [1, 2, 3].map((seed) => runRoster(seed, 'staggered', 'all'));
+    expect(Math.max(...runs.map((run) => run.maxHiddenPerTick))).toBeGreaterThanOrEqual(10);
+    for (const run of runs) expect(run.gateRejects).toBe(0);
   }, 30000);
 });
 
@@ -793,36 +806,55 @@ describe('the replan gate on one bot (AM-DSN-BA-2; T-BAN-11, T-BAN-12)', () => {
     expect(mb(b).nextRepositionTick).toBe(r.tick - 1 + 120);
   });
 
-  it('T-BAN-12 (req-ai-engage AC3) a Normal bot changes position within 300 ticks of Engage entry for every replan phase and period (130 engagements)', () => {
+  // Worst first move after Engage entry for a replan period, over every replan phase and for the
+  // perceive periods of the quality profiles (Low 12, Medium 10, High 6 ticks). The sighting is on
+  // tick 0 so Engage starts at once; the first position change is measured from Engage entry.
+  function firstMove(perceiveEvery: number, period: number): { engagements: number; worst: number } {
     let engagements = 0;
     let worst = 0;
-    for (const period of [60, 40, 30]) {
-      for (let phase = 0; phase < period; phase++) {
-        const r = makeRig();
-        r.player.pos = v(-5, 0, 0);
-        const b = createBot({ id: 'b', spawn: { pos: v(-8, 0, 0), facing: v(1, 0, 0) }, difficulty: 'normal', rng: createRng(1000 + phase) });
-        let start = { ...mb(b).pos };
-        let entry = -1;
-        let moved = -1;
-        for (let t = 0; t < 600; t++) {
-          step(r, b, mode(t % 6 === 0, (t + phase) % period === 0));
-          // Movement is measured from the position at Engage entry, not from the spawn.
-          if (entry < 0 && mb(b).state === 'Engage') {
-            entry = t;
-            start = { ...mb(b).pos };
-          }
-          if (entry >= 0 && moved < 0 && Math.hypot(mb(b).pos.x - start.x, mb(b).pos.z - start.z) > 0.05) moved = t;
+    for (let phase = 0; phase < period; phase++) {
+      const r = makeRig();
+      r.player.pos = v(-5, 0, 0);
+      const b = createBot({ id: 'b', spawn: { pos: v(-8, 0, 0), facing: v(1, 0, 0) }, difficulty: 'normal', rng: createRng(1000 + phase) });
+      let start = { ...mb(b).pos };
+      let entry = -1;
+      let moved = -1;
+      for (let t = 0; t < 700; t++) {
+        step(r, b, mode(t % perceiveEvery === 0, (t + phase) % period === 0));
+        // Movement is measured from the position at Engage entry, not from the spawn.
+        if (entry < 0 && mb(b).state === 'Engage') {
+          entry = t;
+          start = { ...mb(b).pos };
         }
-        expect(entry, 'period ' + period + ' phase ' + phase).toBeGreaterThanOrEqual(0);
-        if (moved >= 0) {
-          engagements += 1;
-          worst = Math.max(worst, moved - entry);
-        }
+        if (entry >= 0 && moved < 0 && Math.hypot(mb(b).pos.x - start.x, mb(b).pos.z - start.z) > 0.05) moved = t;
+      }
+      expect(entry, 'perceive ' + perceiveEvery + ' replan ' + period + ' phase ' + phase).toBe(0);
+      expect(moved, 'perceive ' + perceiveEvery + ' replan ' + period + ' phase ' + phase).toBeGreaterThanOrEqual(0);
+      engagements += 1;
+      worst = Math.max(worst, moved - entry);
+    }
+    return { engagements, worst };
+  }
+
+  it('T-BAN-12 (req-ai-engage AC3) a Normal bot moves within 300 ticks of Engage entry for replan periods 60, 40, 30', () => {
+    let total = 0;
+    for (const perceiveEvery of [6, 10, 12]) {
+      for (const period of [60, 40, 30]) {
+        const { engagements, worst } = firstMove(perceiveEvery, period);
+        total += engagements;
+        expect(engagements).toBe(period);
+        expect(worst, 'perceive ' + perceiveEvery + ' replan ' + period).toBeLessThanOrEqual(300);
+        // The bound is the arithmetic one: the first choice is due after repositionTicks (240 on
+        // Normal) and waits for the next replan tick, at most period - 1 ticks.
+        expect(worst, 'perceive ' + perceiveEvery + ' replan ' + period).toBe(240 + period - 1);
       }
     }
-    // Every replan phase of every period is evaluated: 60 + 40 + 30 engagements.
-    expect(engagements).toBe(130);
-    expect(worst).toBeLessThanOrEqual(300);
+    expect(total).toBe(3 * (60 + 40 + 30));
+  }, 60000);
+
+  it('T-BAN-12b the replan period 60 is the ceiling: 61 still meets the limit with no margin, 62 misses it', () => {
+    expect(firstMove(6, 61).worst).toBe(300);
+    expect(firstMove(6, 62).worst).toBe(301);
   }, 30000);
 });
 
@@ -838,8 +870,11 @@ describe('facing in the combat states while the player is hidden (SEC-BAN-06, AM
     b.lastSeenTick = 10;
     expect(facingPoint(b, tc(10), target)).toEqual(v(24, 0, 0));
     expect(facingPoint(b, tc(11), target)).toEqual(v(1, 0, 2));
+    // Fail closed: with no last known position and no sighting this tick there is no look point,
+    // so the caller turns toward its own movement. The true position is never the fallback.
     b.lastKnownPos = null;
-    expect(facingPoint(b, tc(11), target)).toEqual(v(24, 0, 0));
+    expect(facingPoint(b, tc(11), target)).toBeNull();
+    expect(facingPoint(b, tc(10), target)).toEqual(v(24, 0, 0));
   });
 
   // The two hidden positions are more than 50 m from every position of the bot, so neither can be
@@ -887,6 +922,60 @@ describe('facing in the combat states while the player is hidden (SEC-BAN-06, AM
       step(r, bot);
       return { r, b: bot };
     }, 'Flank', 30);
+    expect(a).toEqual(b);
+    expect(new Set(a).size).toBeGreaterThan(1);
+  });
+
+  // The memory of the last sighting ends after memoryTicks (step.ts), while Flank may run 1,800
+  // ticks and TakeCover longer than the memory. The facing must stay independent of the hidden
+  // position after the memory has expired too (review finding 1). The state is prepared so that
+  // the memory ends 10 ticks into a 45-tick window; the sightings are off (perceive false).
+  function expiring(build: () => { r: Rig; b: BotInstance }, expectState: BotState): string[][] {
+    return HIDDEN.map((to) => {
+      const { r, b } = build();
+      expect(mb(b).state).toBe(expectState);
+      expect(mb(b).lastKnownPos).not.toBeNull();
+      mb(b).lastSeenTick = r.tick - (BOT_CONFIG.memoryTicks - 10);
+      r.player.pos = to;
+      const out: string[] = [];
+      let sawExpiry = false;
+      let inState = 0;
+      for (let i = 0; i < 45; i++) {
+        step(r, b, mode(false, false));
+        if (mb(b).lastKnownPos === null) sawExpiry = true;
+        if (mb(b).state === expectState) inState += 1;
+        out.push(JSON.stringify(mb(b).facing));
+      }
+      // Premises: the memory really expired inside the window and the bot stayed in the state.
+      expect(sawExpiry).toBe(true);
+      expect(inState).toBe(45);
+      return out;
+    });
+  }
+
+  it('T-BAN-3c Flank: the facing stays equal for two hidden positions after the memory has expired', () => {
+    const [a, b] = expiring(() => {
+      const r = makeRig();
+      r.player.pos = v(-5, 0, 0);
+      const bot = createBot({ id: 'b', spawn: { pos: v(-8, 0, 0), facing: v(1, 0, 0) }, difficulty: 'hard', rng: fixedRng(0.1) });
+      run(r, bot, 2);
+      r.player.pos = v(8, 0, 0);
+      mb(bot).nextRepositionTick = r.tick;
+      step(r, bot);
+      return { r, b: bot };
+    }, 'Flank');
+    expect(a).toEqual(b);
+    expect(new Set(a).size).toBeGreaterThan(1);
+  });
+
+  it('T-BAN-3c TakeCover: the facing stays equal for two hidden positions after the memory has expired', () => {
+    const [a, b] = expiring(() => {
+      const { r, b } = setup('normal', fixedRng(0.4));
+      run(r, b, 3);
+      b.applyDamage(10, 0);
+      step(r, b);
+      return { r, b };
+    }, 'TakeCover');
     expect(a).toEqual(b);
     expect(new Set(a).size).toBeGreaterThan(1);
   });

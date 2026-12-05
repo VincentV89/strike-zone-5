@@ -119,7 +119,7 @@ export const BOT_CONFIG = Object.freeze({
   pathQueriesPerTick: 3,
   /** Rays a bot may spend in one tick (SDD-BA-13, BR-BA-71). */
   raysPerTick: 4,
-  /** Rays the fire gate may still need after the reposition search, when it can run (AM-DSN-BA-1). */
+  /** Rays the fire gate may still need after the reposition search (AM-DSN-BA-1). */
   fireGateRays: 2,
   /** Longest aim error, in standard deviations, a draw may contribute. */
   gaussianLimit: 6,

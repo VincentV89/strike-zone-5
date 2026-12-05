@@ -3,14 +3,12 @@
 // investigate and search, crowd rule, route following and the stuck ladder.
 
 import { describe, expect, it } from 'vitest';
-import { createRng } from '../sim-core/index';
+import { EventLog, InvariantError, createRng } from '../sim-core/index';
 import type { Rng } from '../sim-core/index';
 import { BOT_CONFIG } from './bot-config';
 import { debugCounters } from './bot-instance';
 import { isBoundedPoint } from './perception';
 import { requireBoundedPosition, turnOnSpot, turnToward } from './steering';
-import { InvariantError } from '../sim-core/index';
-import { EventLog } from '../sim-core/index';
 import type { Aabb, SimEvent, Vec3 } from '../sim-core/index';
 import { COLLISION_CONFIG, createCollisionWorld } from '../world-collision/index';
 import type { CollisionWorld } from '../world-collision/index';

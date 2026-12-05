@@ -4,6 +4,10 @@
 // form fails the import-graph check. A new export is a contract change: update the name lists in
 // public-surface.test.ts in the same review. debugCounters, willShoot, buildCommand, MutableBot
 // and the helper block are internal and not exported here.
+//
+// Contract note for bot-director (contract-bot-brain): BotMode.replan gates the Engage tactic
+// choice since AM-DSN-BA-2. A bot that never receives replan never flanks or repositions, with no
+// signal. See the comment on BotMode in bot-types.ts for the schedule the caller must keep.
 
 export { BOT_CONFIG, DIFFICULTY_PARAMS } from './bot-config';
 export { BOT_STATES } from './bot-types';
