@@ -1,4 +1,4 @@
-// C-7: run one fixed command (security-design 5.8).
+// C-7: run one fixed command.
 // - argv comes from the catalogue, never from repository content
 // - stdin is ignored, so a tool that asks a question reads end of input and fails
 // - output goes through the streaming redactor before it is printed or stored

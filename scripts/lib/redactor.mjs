@@ -1,4 +1,4 @@
-// C-2: streaming line redactor (SEC-WF-03, DS-2).
+// C-2: streaming line redactor (SEC-WF-03).
 //
 // Child output is decoded with a StringDecoder, split into lines, and only complete lines are
 // redacted and released. A token has no newline, so it can never be split across two released

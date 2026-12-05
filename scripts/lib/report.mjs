@@ -1,4 +1,4 @@
-// C-9: report builder (SEC-WF-12, TSD-14). There is no code path that writes `passed` by
+// C-9: report builder (SEC-WF-15, TSD-14). There is no code path that writes `passed` by
 // default: a passed row needs a run record, and a scan row needs at least one evaluated input.
 
 import { createHash } from 'node:crypto';
@@ -22,7 +22,7 @@ export function stripRoot(text, root) {
 const clean = (text, root) => redactText(stripRoot(String(text), root));
 
 /**
- * Create one row. Throws when the evidence does not support the status (SEC-WF-12).
+ * Create one row. Throws when the evidence does not support the status (SEC-WF-15).
  * @param {{ id: string, gating: boolean }} spec
  * @param {object} result  { status, findings, blocker, notes, inputsEvaluated?, excerpt?, redactionFailed? }
  * @param {{ command: string, exitCode: number|null, startedAt: string, durationMs: number }|null} run
@@ -93,13 +93,20 @@ export function watchdogRow(spec, seconds) {
   };
 }
 
-/** Pure function of the rows and the exit reason (security-design 5.7). */
+/**
+ * Pure function of the rows and the exit reason (SEC-WF-15, TSD-14).
+ *   1  a gating row failed, the run hit its time limit, or an internal error occurred
+ *   0  every row passed (and there is at least one row)
+ *   2  nothing gating failed, but at least one row did not pass: it did not run, or it is a
+ *      non-gating row that failed (for example audit-infra). Exit 2 may be merged only when
+ *      the delivery notes list each such row with its blocker or finding.
+ * A failed row never gives 0.
+ */
 export function computeExitCode(rows, exitReason = 'completed') {
   if (exitReason === 'timeout' || exitReason === 'internal-error') return 1;
   if (rows.some((r) => r.status === 'failed' && r.gating)) return 1;
   if (rows.length > 0 && rows.every((r) => r.status === 'passed')) return 0;
-  if (rows.some((r) => r.status === 'not-run')) return 2;
-  return rows.length === 0 ? 2 : 0;
+  return 2;
 }
 
 export function summarise(rows) {

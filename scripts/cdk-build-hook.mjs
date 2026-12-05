@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// cdk build hook (TSD-03, security-design 5.9). `cdk` runs this through the "build" key of
+// cdk build hook (TSD-03, SEC-WF-14). `cdk` runs this through the "build" key of
 // infra/cdk.json. Node built-ins only.
 //
 // SZ_SKIP_WEB_BUILD and SZ_SITE_ASSET_PATH are test seams for `verify` (cdk-synth). They must

@@ -1,4 +1,4 @@
-// Streamed byte scan (security-design 5.1). Reads a file in 1 MiB chunks with a 512-byte
+// Streamed byte scan. Reads a file in 1 MiB chunks with a 512-byte
 // overlap, matches each window as latin1 (one character per byte, so ASCII patterns match inside
 // any file, including files with NUL bytes), and also as UTF-16 when the file looks like UTF-16.
 // There is no size cap and no binary skip. Memory use is bounded by the chunk size.

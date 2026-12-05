@@ -3,7 +3,7 @@
 // (at most 255) so matching is linear and no pattern can backtrack catastrophically.
 //
 // Do not write a literal that matches one of these shapes anywhere else in the repository.
-// Tests build their fixtures at run time by concatenating fragments (see DS-6).
+// Tests build their fixtures at run time by concatenating fragments.
 
 export const SECRET_PATTERNS = Object.freeze([
   {

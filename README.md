@@ -35,16 +35,20 @@ It runs 23 checks in a fixed order and continues past a failed check. A check th
 | Exit code | Meaning |
 |---|---|
 | 0 | every check passed |
-| 1 | at least one gating check failed, or the run hit its time limit |
-| 2 | no gating check failed, but at least one check did not run |
+| 1 | at least one gating check failed, the run hit its time limit, or `verify` hit an internal error |
+| 2 | no gating check failed, but at least one check did not pass: it did not run, or a non-gating check (`licence-list`, `audit-infra`) failed |
 
-Exit 2 may be merged only when the delivery notes list each `not-run` check with its blocker. A `passed` result needs a recorded run. A check that evaluated zero inputs (for example coverage over zero core files) is `not-run`.
+A failed check never gives exit 0. Exit 2 may be merged only when the delivery notes list each `not-run` check with its blocker and each failed non-gating check with its finding. A `passed` result needs a recorded run. A check that evaluated zero inputs (for example coverage over zero core files) is `not-run`.
+
+`audit-web` and `audit-infra` run `npm audit --audit-level=high` over every dependency of their workspace, build tools included (Vite, esbuild, rollup, aws-cdk, tsx). The root tooling (ESLint, Vitest, TypeScript, Prettier) is not audited by any row. `npm ci` runs with `ignore-scripts=true` (see `.npmrc`).
+
+`verify` writes `reports/verify.json`, `reports/verify.md` and, after a successful install, `reports/licences.json`. `reports/` is not committed. The delivery docs copy those files into the repository after a run.
 
 Time limits can be overridden with `SZ_VERIFY_TIMEOUT_<ROW>_S` (10 to 3600 seconds) and `SZ_VERIFY_TIMEOUT_TOTAL_S` (120 to 14400 seconds). Out-of-range values are ignored.
 
 ## Test-only variables for the CDK build
 
-`SZ_SKIP_WEB_BUILD=1` and `SZ_SITE_ASSET_PATH=<dir>` let `verify` synthesize the stack without building the web app. They must be set together. The build hook refuses either one alone, so a stale shell variable cannot publish the wrong folder. A real `cdk deploy --all` sets neither and builds `web/dist` first.
+`SZ_SKIP_WEB_BUILD=1` and `SZ_SITE_ASSET_PATH=<dir>` let `verify` synthesize the stack without building the web app. They must be set together. The build hook refuses either one alone. It cannot detect both being set: if both stay exported in a shell, `cdk deploy --all` skips the web build and can publish the synth fixture. Set them only as a prefix of one command, never export them, and check that neither is set before a deploy. `verify` passes them to its child process only and adds the context flag `-c sz-no-publish=true`; the stack must refuse the fixture without that flag (an obligation on site-infrastructure). A real `cdk deploy --all` sets neither and builds `web/dist` first.
 
 ## Adding a unit
 

@@ -69,6 +69,7 @@ describe('skeleton files (TSD-01, TSD-09, TSD-10)', () => {
     expect(pkg.private).toBe(true);
     expect(text('.npmrc')).toContain('save-exact=true');
     expect(text('.npmrc')).toContain('engine-strict=true');
+    expect(text('.npmrc')).toContain('ignore-scripts=true');
   });
   it('has the infra cdk.json of deployment-architecture 4.1', () => {
     expect(JSON.parse(text('infra/cdk.json'))).toEqual({

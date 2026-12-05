@@ -1,6 +1,7 @@
 // Orchestration for `npm run verify`: runs the closed catalogue in order, continues past a failed
 // check, never marks a check passed without a run record, and always writes a report.
-// Exit codes: 0 all passed, 1 a gating row failed (or watchdog / internal error), 2 some row not run.
+// Exit codes: 0 every row passed, 1 a gating row failed (or watchdog / internal error),
+// 2 nothing gating failed but some row did not pass (not run, or a non-gating row failed).
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
@@ -185,7 +186,7 @@ export async function runVerify(options) {
   async function commandRow(row, seconds) {
     if (row.id === 'install') return installRow(row, seconds);
     if (row.id === 'cdk-synth') return synthRow(row, seconds);
-    // The audit command is the one command that must not get the quiet variables (DS-8).
+    // The audit command is the one command that must not get the quiet variables.
     const results = await runCommands(row, seconds, { withQuiet: !row.audit });
     const last = results[results.length - 1];
     const meta = toResult(results);
@@ -436,7 +437,7 @@ export async function runVerify(options) {
   };
   write();
 
-  // Self-scan (DS-9): the report files themselves must not hold a secret-shaped string.
+  // Self-scan: the report files themselves must not hold a secret-shaped string.
   const reportFiles = readdirSync(join(root, 'reports')).filter((n) => !n.includes('.tmp-')).map((n) => `reports/${n}`);
   const self = await secretScan({ ...ctx, files: reportFiles, skippedFromList: [], tick: undefined });
   if (self.status === 'failed') {
