@@ -231,3 +231,111 @@ describe('each key is read once (design property)', () => {
     expect(result.fireHeld).toBe(true);
   });
 });
+
+describe('readOwn shapes (T-SCD-1, SEC-SC-04)', () => {
+  function cooperatingProxy(): object {
+    return new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor: () => ({
+          value: 1,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        }),
+      },
+    );
+  }
+
+  function revokedProxy(): object {
+    const handle = Proxy.revocable({ moveForward: 1 }, {});
+    handle.revoke();
+    return handle.proxy;
+  }
+
+  function throwingTrap(): object {
+    return new Proxy(
+      { moveForward: 1 },
+      {
+        getOwnPropertyDescriptor: () => {
+          throw new Error('trap');
+        },
+      },
+    );
+  }
+
+  class WithPrototypeGetter {
+    get moveForward(): number {
+      return 1;
+    }
+  }
+
+  it('reads 1 for the two data shapes and 0 for the seven others (count 9)', () => {
+    let accessorCalls = 0;
+    const ownAccessor = {};
+    Object.defineProperty(ownAccessor, 'moveForward', {
+      enumerable: true,
+      get: () => {
+        accessorCalls += 1;
+        return 1;
+      },
+    });
+    const table: ReadonlyArray<readonly [string, unknown, number]> = [
+      ['own data property', { moveForward: 1 }, 1],
+      ['cooperating proxy', cooperatingProxy(), 1],
+      ['missing key', {}, 0],
+      ['inherited value', Object.create({ moveForward: 1 }), 0],
+      ['prototype getter', new WithPrototypeGetter(), 0],
+      ['own accessor', ownAccessor, 0],
+      ['revoked proxy', revokedProxy(), 0],
+      ['throwing trap', throwingTrap(), 0],
+      ['not an object', 'moveForward', 0],
+    ];
+    expect(table.length).toBe(9);
+    for (const [name, value, expected] of table) {
+      expect(normalizeSimInput(value).moveForward, name).toBe(expected);
+    }
+    expect(accessorCalls).toBe(0);
+  });
+});
+
+describe('an engine without Object.hasOwn (T-NFR-SC-1, SEC-SC-13)', () => {
+  // The old readOwn form, kept as a control: it swallows the TypeError and reads every field as
+  // absent, which is the silent input death the replacement prevents.
+  function oldFormRead(raw: object, key: string): unknown {
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(raw, key);
+      if (descriptor === undefined) return undefined;
+      if (Object.hasOwn(descriptor, 'value')) return descriptor.value;
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  it('still reads a positive frame, and the old form would have read nothing', () => {
+    // No expect call may run while the built-in is deleted: the assertion library may use it.
+    const saved = Object.getOwnPropertyDescriptor(Object, 'hasOwn');
+    let frame: SimInput | undefined;
+    let oldFormResult: unknown = 'not read';
+    let directCallThrew = false;
+    try {
+      Reflect.deleteProperty(Object, 'hasOwn');
+      frame = normalizeSimInput({ moveForward: 1, fireHeld: true });
+      oldFormResult = oldFormRead({ moveForward: 1 }, 'moveForward');
+      try {
+        Object.hasOwn({}, 'x');
+      } catch {
+        directCallThrew = true;
+      }
+    } finally {
+      if (saved !== undefined) Object.defineProperty(Object, 'hasOwn', saved);
+    }
+    expect(saved).toBeDefined();
+    expect(Object.getOwnPropertyDescriptor(Object, 'hasOwn')).toEqual(saved);
+    expect(directCallThrew).toBe(true);
+    expect(oldFormResult).toBeUndefined();
+    expect(frame?.moveForward).toBe(1);
+    expect(frame?.fireHeld).toBe(true);
+  });
+});

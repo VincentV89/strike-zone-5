@@ -86,7 +86,7 @@ const MEMBER_ALLOWLIST: ReadonlyMap<string, ReadonlySet<string>> = new Map([
     'Math',
     new Set(['abs', 'ceil', 'floor', 'round', 'trunc', 'min', 'max', 'sqrt', 'imul', 'sign', 'PI']),
   ],
-  ['Object', new Set(['freeze', 'hasOwn', 'getOwnPropertyDescriptor', 'keys'])],
+  ['Object', new Set(['freeze', 'getOwnPropertyDescriptor', 'keys'])],
   [
     'Number',
     new Set([
@@ -420,6 +420,136 @@ function allRules(files: readonly SourceFile[], rule: (text: string, file: strin
   return files.flatMap((f) => rule(f.text, f.relative));
 }
 
+// The name of the nearest enclosing function-like declaration, or '' at top level.
+function enclosingName(node: ts.Node): string {
+  for (let p: ts.Node | undefined = node.parent; p !== undefined; p = p.parent) {
+    if (ts.isFunctionDeclaration(p) && p.name !== undefined) return p.name.text;
+    if (ts.isMethodDeclaration(p) && ts.isIdentifier(p.name)) return p.name.text;
+  }
+  return '';
+}
+
+// SCAN-12 (AM-SDD-SC-4, Should): the closed list of try sites. Each entry is the file, the
+// enclosing function and the only call a try block may make.
+const TRY_SITES: ReadonlyArray<readonly [string, string, string]> = [
+  ['errors.ts', 'isArrayLabel', 'Array.isArray'],
+  ['sim-event.ts', 'isSimEvent', 'check'],
+  ['sim-input.ts', 'readOwn', 'Object.getOwnPropertyDescriptor'],
+];
+
+function scan12(text: string, file: string): Finding[] {
+  const sf = parse(text, file);
+  const out: Finding[] = [];
+  walk(sf, (n) => {
+    if (!ts.isTryStatement(n)) return;
+    const line = lineOf(sf, n);
+    const site = TRY_SITES.find((entry) => entry[0] === file && entry[1] === enclosingName(n));
+    if (site === undefined) {
+      out.push({ rule: 'SCAN-12', file, line, detail: 'try outside the closed list' });
+      return;
+    }
+    walk(n.tryBlock, (inner) => {
+      if (ts.isCallExpression(inner) && inner.expression.getText(sf) !== site[2]) {
+        const detail = 'call ' + inner.expression.getText(sf) + ' inside the try of ' + site[1];
+        out.push({ rule: 'SCAN-12', file, line: lineOf(sf, inner), detail });
+      }
+    });
+  });
+  return out;
+}
+
+function countTry(text: string, file: string): number {
+  let count = 0;
+  walk(parse(text, file), (n) => {
+    if (ts.isTryStatement(n)) count += 1;
+  });
+  return count;
+}
+
+// SCAN-13 (AM-SDD-SC-4, Should): a throw is `throw new InvariantError(<message>)` where the
+// message is built only from string literals, template literals without substitutions and
+// typeLabel(...) calls. The one other call is boundedMessage(message) inside `invariant`.
+function isConstantMessage(e: ts.Expression, enclosing: string): boolean {
+  if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return true;
+  if (ts.isParenthesizedExpression(e)) return isConstantMessage(e.expression, enclosing);
+  if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    return isConstantMessage(e.left, enclosing) && isConstantMessage(e.right, enclosing);
+  }
+  if (ts.isCallExpression(e) && ts.isIdentifier(e.expression)) {
+    if (e.expression.text === 'typeLabel') return true;
+    return e.expression.text === 'boundedMessage' && enclosing === 'invariant';
+  }
+  return false;
+}
+
+function scan13(text: string, file: string): Finding[] {
+  const sf = parse(text, file);
+  const out: Finding[] = [];
+  walk(sf, (n) => {
+    if (!ts.isThrowStatement(n)) return;
+    const e = n.expression;
+    const line = lineOf(sf, n);
+    const isInvariantNew =
+      ts.isNewExpression(e) &&
+      ts.isIdentifier(e.expression) &&
+      e.expression.text === 'InvariantError' &&
+      e.arguments !== undefined &&
+      e.arguments.length === 1;
+    const arg = ts.isNewExpression(e) ? e.arguments?.[0] : undefined;
+    if (!isInvariantNew || arg === undefined) {
+      out.push({ rule: 'SCAN-13', file, line, detail: 'throw is not new InvariantError(one argument)' });
+    } else if (!isConstantMessage(arg, enclosingName(n))) {
+      out.push({ rule: 'SCAN-13', file, line, detail: 'message is not built from constants' });
+    }
+  });
+  return out;
+}
+
+function countThrows(text: string, file: string): number {
+  let count = 0;
+  walk(parse(text, file), (n) => {
+    if (ts.isThrowStatement(n)) count += 1;
+  });
+  return count;
+}
+
+// SCAN-14 (AM-SDD-SC-4, Should): no built-in method or global newer than ES2015 reached through
+// a property access. The list is recalled, not checked against a compatibility table. A flagged
+// name is renamed, never exempted.
+const NEWER_METHODS: ReadonlySet<string> = new Set([
+  'at',
+  'findLast',
+  'findLastIndex',
+  'replaceAll',
+  'matchAll',
+  'flat',
+  'flatMap',
+  'padStart',
+  'padEnd',
+  'trimStart',
+  'trimEnd',
+  'toSorted',
+  'toReversed',
+  'toSpliced',
+  'with',
+  'groupBy',
+  'fromEntries',
+]);
+
+function scan14(text: string, file: string): Finding[] {
+  const sf = parse(text, file);
+  const out: Finding[] = [];
+  walk(sf, (n) => {
+    if (ts.isPropertyAccessExpression(n) && NEWER_METHODS.has(n.name.text)) {
+      out.push({ rule: 'SCAN-14', file, line: lineOf(sf, n), detail: 'newer built-in ' + n.name.text });
+    }
+    if (ts.isIdentifier(n) && n.text === 'structuredClone' && !isNamePosition(n)) {
+      out.push({ rule: 'SCAN-14', file, line: lineOf(sf, n), detail: 'newer built-in structuredClone' });
+    }
+  });
+  return out;
+}
+
 describe('scan harness', () => {
   it('runs from the repository root', () => {
     expect(repoRoot().length).toBeGreaterThan(0);
@@ -733,5 +863,82 @@ describe('fixtures: SCAN-9 (ST-14)', () => {
   it('flags a missing product file when all are required', () => {
     expect(scan9(twelve.slice(1), true).map((f) => f.file)).toEqual(['constants.ts']);
     expect(scan9(['.gitkeep'], false)).toEqual([]);
+  });
+});
+
+describe('real files: SCAN-12 to SCAN-14 (T-SCD-4)', () => {
+  it('SCAN-12: exactly the three closed try sites, each calling only its listed member', () => {
+    const files = productFiles();
+    expect(files).toHaveLength(12);
+    expect(show(allRules(files, scan12))).toEqual([]);
+    expect(files.reduce((sum, f) => sum + countTry(f.text, f.relative), 0)).toBe(3);
+  });
+
+  it('SCAN-13: every one of the 17 throw statements is a constant-message InvariantError', () => {
+    const files = productFiles();
+    expect(show(allRules(files, scan13))).toEqual([]);
+    expect(files.reduce((sum, f) => sum + countThrows(f.text, f.relative), 0)).toBe(17);
+  });
+
+  it('SCAN-14: no built-in newer than ES2015 reached through a property access', () => {
+    const files = productFiles();
+    expect(files).toHaveLength(12);
+    expect(show(allRules(files, scan14))).toEqual([]);
+  });
+});
+
+describe('fixtures: SCAN-12', () => {
+  const inFile = (text: string, file: string): number => scan12(text, file).length;
+
+  it('flags a fourth try, a try in a wrong function and a conversion call inside a listed try', () => {
+    expect(inFile('export function other(): void { try { void 0; } catch { void 0; } }', 'errors.ts')).toBe(1);
+    expect(inFile('export function isArrayLabel(v: object): boolean { try { return Array.isArray(v); } catch { return false; } }', 'rng.ts')).toBe(1);
+    const converting =
+      'function readOwn(raw: object, key: string): unknown { try { return Number.isFinite(Object.getOwnPropertyDescriptor(raw, key)); } catch { return undefined; } }';
+    expect(inFile(converting, 'sim-input.ts')).toBe(1);
+  });
+
+  it('passes the three real shapes', () => {
+    expect(inFile('function isArrayLabel(v: object): boolean { try { return Array.isArray(v); } catch { return false; } }', 'errors.ts')).toBe(0);
+    expect(inFile('function isSimEvent(v: unknown): boolean { try { return check(v); } catch { return false; } }', 'sim-event.ts')).toBe(0);
+    expect(inFile('function readOwn(r: object, k: string): unknown { try { return Object.getOwnPropertyDescriptor(r, k); } catch { return undefined; } }', 'sim-input.ts')).toBe(0);
+  });
+});
+
+describe('fixtures: SCAN-13', () => {
+  const found = (text: string, file = 'fixture.ts'): number => scan13(text, file).length;
+
+  it('flags a plain Error, a rethrown value, a concatenated variable and a substitution', () => {
+    expect(found("export function a(): never { throw new Error('x'); }")).toBe(1);
+    expect(found('export function b(v: unknown): never { throw v; }')).toBe(1);
+    expect(found("export function c(v: string): never { throw new InvariantError('x' + v); }")).toBe(1);
+    expect(found('export function d(v: string): never { throw new InvariantError(`x ${v}`); }')).toBe(1);
+    expect(found('export function e(): never { throw new InvariantError(); }')).toBe(1);
+  });
+
+  it('passes literals, a no-substitution template, typeLabel chains and the invariant exception', () => {
+    expect(found("export function a(): never { throw new InvariantError('x'); }")).toBe(0);
+    expect(found('export function b(): never { throw new InvariantError(`x`); }')).toBe(0);
+    expect(found("export function c(v: unknown): never { throw new InvariantError('x: ' + typeLabel(v) + ' and ' + typeLabel(v)); }")).toBe(0);
+    expect(found('export function invariant(m: string): never { throw new InvariantError(boundedMessage(m)); }')).toBe(0);
+    expect(found('export function other(m: string): never { throw new InvariantError(boundedMessage(m)); }')).toBe(1);
+  });
+});
+
+describe('fixtures: SCAN-14', () => {
+  const found = (text: string): number => scan14(text, 'fixture.ts').length;
+
+  it('flags newer instance methods and structuredClone', () => {
+    expect(found('export const a = [1].at(-1);')).toBe(1);
+    expect(found("export const b = 'x'.replaceAll('x', 'y');")).toBe(1);
+    expect(found('export const c = structuredClone({});')).toBe(1);
+    expect(found('export const d = [[1]].flat();')).toBe(1);
+  });
+
+  it('passes slice, includes, Object.freeze and a property that merely has a similar name', () => {
+    expect(found('export const a = [1].slice(0);')).toBe(0);
+    expect(found('export const b = [1].includes(1);')).toBe(0);
+    expect(found('export const c = Object.freeze({});')).toBe(0);
+    expect(found('export const d = { structuredCloneCount: 1 }.structuredCloneCount;')).toBe(0);
   });
 });

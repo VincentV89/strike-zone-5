@@ -102,7 +102,9 @@ function resolveRelative(fromFile: string, spec: string): string {
   return parts.join('/');
 }
 
-// SCAN-10: a relative specifier that resolves into the unit must be the directory or the index.
+// SCAN-10: a relative specifier that resolves into the unit must be the index (../sim-core/index,
+// with or without an extension). The bare directory and the trailing-slash form are flagged
+// because scripts/lib/import-graph.mjs reports them as upward-edge:<from>->web/src (PL-SC-2).
 // `root` is the repository root without a trailing slash. `file` is an absolute path under it.
 function scan10(text: string, file: string, root: string): Finding[] {
   const sf = parse(text, file);
@@ -115,9 +117,11 @@ function scan10(text: string, file: string, root: string): Finding[] {
       if (!spec.startsWith('.')) continue;
       const resolved = resolveRelative(file, spec).replace(/\.(?:tsx?|jsx?|mjs)$/, '');
       const inside = resolved === unit || resolved.startsWith(unit + '/');
-      const allowed = resolved === unit || resolved === unit + '/index';
+      const allowed = resolved === unit + '/index';
       if (inside && !allowed) {
-        out.push({ rule: 'SCAN-10', file, line: lineOf(sf, n), detail: 'deep import ' + spec });
+        const bare = resolved === unit;
+        const detail = (bare ? 'bare directory import ' : 'deep import ') + spec;
+        out.push({ rule: 'SCAN-10', file, line: lineOf(sf, n), detail });
       }
     }
   });
@@ -216,12 +220,26 @@ describe('fixtures: SCAN-10', () => {
     expect(flagged(fx('import { a } from SPEC;', '../../sim-core/stepper.ts'), nested)).toBe(1);
   });
 
-  it('passes the directory, the index, a trailing slash and an extension on the index', () => {
-    for (const spec of ['../sim-core', '../sim-core/index', '../sim-core/', '../sim-core/index.ts']) {
+  it('passes the index with or without an extension (T-SCD-5)', () => {
+    for (const spec of ['../sim-core/index', '../sim-core/index.ts', '../sim-core/index.js']) {
       for (const template of FORMS) {
         expect(flagged(fx(template, spec)), template + ' ' + spec).toBe(0);
       }
     }
+  });
+
+  it('flags the bare directory and trailing slash, naming the form (T-SCD-5)', () => {
+    for (const spec of ['../sim-core', '../sim-core/']) {
+      for (const template of FORMS) {
+        expect(flagged(fx(template, spec)), template + ' ' + spec).toBeGreaterThan(0);
+      }
+      const findings = scan10(fx('import { a } from SPEC;', spec), file, root);
+      expect(findings.length, spec).toBe(1);
+      expect(findings[0]?.detail, spec).toContain('bare directory import');
+    }
+    const deep = scan10(fx('import { a } from SPEC;', '../sim-core/rng'), file, root);
+    expect(deep.length).toBe(1);
+    expect(deep[0]?.detail).toContain('deep import');
   });
 
   it('ignores packages, other features and names that only look similar', () => {

@@ -1,9 +1,9 @@
-// Hang guards (ST-9, requirement PERF-SC-04).
+// Hang guards (ST-9, requirement HG-SC-1).
 //
 // These tests are NOT performance evidence. Each one bounds a loop of one million operations
-// with a two second per-test timeout, about 200 times the time a scratch implementation needed in
-// plain Node, so only a hang or an accidental quadratic loop can fail them. There is no numeric
-// CI timing gate. If one fails, re-run the test row once and record both runs. Never loosen or
+// with a two second per-test timeout. The slack is about 60 times for the first guard and larger
+// for the others (AM-NFR-SC-3), so only a hang or an accidental quadratic loop can fail them.
+// There is no numeric CI timing gate. If one fails, re-run the test row once and record both runs. Never loosen or
 // skip a guard silently; loosening needs three timed coverage runs in the delivery notes.
 
 import { describe, expect, it } from 'vitest';
