@@ -9,7 +9,12 @@ import {
   EXPECTED_HELPER_FUNCTIONS,
   HELPER_MODE,
   MANAGED_CACHING_OPTIMIZED_ID,
+  PROVENANCE,
   PRUNE_OLD_FILES,
+  SEED_GAP_CODES,
+  SEED_GAP_SERVICES,
+  HARD_MAX_HELPER_FUNCTIONS,
+  seedGapKeyOf,
   cspString,
   effectiveResourceTypes,
   seedState,
@@ -111,5 +116,34 @@ describe('seed state', () => {
     else expect(line).not.toContain('are not verification');
     // Printed on purpose: a green test row with seeds is "passed on seed data" (DP-5).
     console.log(line);
+  });
+});
+
+describe('seed gap map (DS-SI-06, T-SDSI-12)', () => {
+  it('is closed, one provenance key per code, and every key is a real PROVENANCE entry', () => {
+    expect([...SEED_GAP_CODES].sort()).toEqual([
+      'CACHE_POLICY_NOT_MANAGED',
+      'HELPER_COUNT_OUT_OF_RANGE',
+      'HELPER_ID_UNEXPECTED',
+      'IAM_PARTIAL_WILDCARD_UNLISTED',
+      'IAM_RESOURCE_STAR_UNLISTED',
+    ]);
+    for (const code of SEED_GAP_CODES) {
+      const key = seedGapKeyOf(code);
+      expect(key, code).toBeDefined();
+      expect(Object.keys(PROVENANCE), code).toContain(key);
+    }
+  });
+
+  it('never makes a deprecated runtime, an empty evaluation or an unknown code soft', () => {
+    for (const code of ['RUNTIME_DEPRECATED', 'RUNTIME_UNREADABLE', 'NOTHING_EVALUATED', 'IAM_ACTION_STAR', 'IAM_VALUE_UNREADABLE', 'SOMETHING_ELSE']) {
+      expect(SEED_GAP_CODES).not.toContain(code);
+      expect(seedGapKeyOf(code)).toBeUndefined();
+    }
+  });
+
+  it('keeps the judgement constants plausible and visible', () => {
+    expect(SEED_GAP_SERVICES).toEqual(['s3']);
+    expect(HARD_MAX_HELPER_FUNCTIONS).toBeGreaterThanOrEqual(EXPECTED_HELPER_FUNCTIONS['cdk-helpers'].max);
   });
 });

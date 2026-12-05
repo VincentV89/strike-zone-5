@@ -15,6 +15,9 @@ import {
   EXPECTED_HELPER_FUNCTIONS,
   HELPER_FUNCTION_ID_PREFIXES,
   HELPER_MODE,
+  PROVENANCE,
+  type Provenance,
+  type SeedGapKey,
 } from './policy.js';
 import { type JsonRecord, isRecord, prop } from './intrinsics.js';
 
@@ -28,6 +31,11 @@ export interface Violation {
   readonly logicalId: string;
   /** Never a secret, an account id or an environment value. */
   readonly detail: string;
+  /**
+   * Set by a checker only when the violation is eligible to be soft while the value it depends on
+   * is a seed (DS-SI-06). evaluateTemplate decides, from the code map and PROVENANCE, whether it is.
+   */
+  readonly seedGap?: SeedGapKey;
 }
 
 export interface CheckResult {
@@ -49,6 +57,8 @@ export interface CheckContext {
   readonly wildcardResourceSets?: readonly (readonly string[])[];
   readonly helperPrefixes?: readonly string[];
   readonly expectedHelpers?: { readonly min: number; readonly max: number };
+  /** Test override of PROVENANCE, for example all `observed` to prove seed gaps turn hard. */
+  readonly provenance?: Readonly<Record<SeedGapKey, Provenance>>;
 }
 
 export type TemplateChecker = (template: unknown, ctx: CheckContext) => CheckResult;
@@ -99,8 +109,14 @@ export function violation(
   code: string,
   logicalId: string,
   detail: string,
+  seedGap?: SeedGapKey,
 ): Violation {
-  return { rule, code, logicalId, detail };
+  return seedGap === undefined ? { rule, code, logicalId, detail } : { rule, code, logicalId, detail, seedGap };
+}
+
+/** The provenance in force: the policy constants, or a test override. */
+export function provenanceOf(ctx: CheckContext): Readonly<Record<SeedGapKey, Provenance>> {
+  return ctx.provenance ?? PROVENANCE;
 }
 
 /** Result for a checker that has nothing to say: zero examined, zero violations. */

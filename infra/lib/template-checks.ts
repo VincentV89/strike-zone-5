@@ -157,6 +157,7 @@ export const checkDistribution: TemplateChecker = (template) => {
   const accessControls = ofType(template, 'AWS::CloudFront::OriginAccessControl');
   const identities = ofType(template, 'AWS::CloudFront::CloudFrontOriginAccessIdentity');
   const headerPolicies = ofType(template, 'AWS::CloudFront::ResponseHeadersPolicy');
+  const customCachePolicies = ofType(template, 'AWS::CloudFront::CachePolicy');
   const violations: Violation[] = [];
   const add = (code: string, id: string, detail: string, rule: RuleId = 'SEC-SI-04') =>
     violations.push(violation(rule, code, id, detail));
@@ -181,7 +182,16 @@ export const checkDistribution: TemplateChecker = (template) => {
     const methods = asArray(prop(behaviour, 'AllowedMethods')).map((m) => normalise(m)).sort();
     if (methods.join(',') !== 'GET,HEAD') add('METHODS_NOT_GET_HEAD', d.logicalId, 'allowed methods must be exactly GET and HEAD');
     if (prop(behaviour, 'Compress') !== true) add('COMPRESS_OFF', d.logicalId, 'compression must be on');
-    if (prop(behaviour, 'CachePolicyId') !== MANAGED_CACHING_OPTIMIZED_ID) add('CACHE_POLICY_NOT_MANAGED', d.logicalId, 'cache policy must be the managed CachingOptimized policy', 'SEC-SI-14');
+    const cacheId = prop(behaviour, 'CachePolicyId');
+    if (cacheId !== MANAGED_CACHING_OPTIMIZED_ID) {
+      // Eligible to be a seed gap only for a UUID-shaped id with no custom cache policy in the
+      // template: a recalled id that is wrong looks like this, a hand-made policy does not (DS-SI-06).
+      const uuidShaped = typeof cacheId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cacheId);
+      const eligible = uuidShaped && customCachePolicies.length === 0;
+      violations.push(
+        violation('SEC-SI-14', 'CACHE_POLICY_NOT_MANAGED', d.logicalId, 'cache policy must be the managed CachingOptimized policy', eligible ? 'cacheId' : undefined),
+      );
+    }
     for (const key of ['OriginRequestPolicyId', 'LambdaFunctionAssociations', 'FunctionAssociations']) {
       if (!absent(prop(behaviour, key))) add('BEHAVIOUR_OPTION_PRESENT', d.logicalId, `${key} must not be set`);
     }
