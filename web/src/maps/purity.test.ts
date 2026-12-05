@@ -11,10 +11,11 @@
 // for are assembled from fragments, so this file stays clean under its own scans and under the
 // repository scans (import-graph, forbidden terms, secret shapes).
 //
-// Not implemented as scans (heuristic rules ST-MP-12, ST-MP-13 and ST-MP-14): the message table is
-// checked at run time by validate-hostile.test.ts (T-MP-88), the sample coordinates are asserted by
-// the shift tests, and the loop bounds are the caps of T-MP-61. The scan never ran in the build
-// runtime (no typescript package): see the code summary.
+// Not implemented as scans (heuristic rules): the message table is checked at run time by
+// validate-hostile.test.ts (T-MP-88), the sample coordinates are asserted by the shift tests, and
+// the loop bounds are the caps of T-MP-61. The id ST-MP-13 is not one of these: scanLoops emits it
+// for the power operator, so ST-MP-13 is a scan (code generation correction CG-MPN-1). The scan
+// never ran in the build runtime (no typescript package): see the code summary.
 
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';

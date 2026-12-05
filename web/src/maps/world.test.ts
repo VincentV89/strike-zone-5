@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { InvariantError } from '../sim-core/index';
 import { NAV_CONFIG, buildNavGraph, nodesHiddenFrom } from '../navigation/index';
-import { COLLISION_CONFIG } from '../world-collision/index';
+import { COLLISION_CONFIG, raycast } from '../world-collision/index';
 import { DESERT_COMPOUND } from './desert-compound';
 import { MAP_NAV } from './map-config';
 import type { MapDefinition } from './map-types';
@@ -128,5 +128,77 @@ describe('T-MP-14: buildMapRuntime', () => {
     solids.length = 5000;
     expect(thrown(() => buildMapRuntime(withParts({ solids })))).toBeInstanceOf(InvariantError);
     expect(thrown(() => buildMapRuntime(withParts({ navNodes: 'nope' })))).toBeInstanceOf(InvariantError);
+  });
+});
+
+describe('T-MPN-4: buildMapRuntime over unusable definitions (SEC-MPN-17)', () => {
+  // The closed pattern of the lower unit's messages: a letter first, then letters, digits and a few
+  // punctuation marks, with an optional final colon and integer.
+  const CLOSED = /^[A-Za-z][A-Za-z0-9 ,.:'()_-]*$/;
+  const sparse = (): unknown[] => {
+    const list: unknown[] = [];
+    list.length = 1_000_000_000;
+    return list;
+  };
+  const MARKER = 'marker-' + 'q7x9';
+  const CASES: readonly (readonly [string, unknown])[] = [
+    ['null', null],
+    ['an empty object', {}],
+    ['no list, no box', { solids: [], bounds: null, navNodes: [] }],
+    ['a list of 1e9 slots', new Proxy({ solids: sparse(), bounds: DESERT_COMPOUND.bounds, navNodes: [] }, {})],
+    ['text where the lists belong', { solids: MARKER, bounds: MARKER, navNodes: MARKER }],
+  ];
+
+  it('each raises the lower unit InvariantError with a literal message that holds none of the input', () => {
+    let evaluated = 0;
+    for (const [name, def] of CASES) {
+      const error = thrown(() => buildMapRuntime(def as MapDefinition));
+      evaluated += 1;
+      expect(error, name).toBeInstanceOf(InvariantError);
+      const message = (error as InvariantError).message;
+      expect(CLOSED.test(message.replace(/: [0-9]+$/, '')), name + ': ' + message).toBe(true);
+      expect(message.includes(MARKER), name).toBe(false);
+      expect(message.length, name).toBeLessThan(120);
+    }
+    expect(evaluated).toBe(5);
+  });
+});
+
+describe('T-MPD-3: a known residual, rt.def is the caller object and the world is a copy (F-MPD-1)', () => {
+  // Documents current behaviour so a later change is deliberate. A shipped definition is frozen, so
+  // this cannot happen on the player path; it can happen to a caller that passes a mutable clone.
+  it('editing a mutable clone after the build changes rt.def and leaves the world unchanged', () => {
+    const clone = JSON.parse(JSON.stringify(DESERT_COMPOUND)) as {
+      solids: { box: { min: { y: number }; max: { y: number } } }[];
+    };
+    const wall = clone.solids[1] as { box: { min: { y: number }; max: { y: number } } };
+    const heightBefore = wall.box.max.y;
+    const runtime = buildMapRuntime(clone as unknown as MapDefinition);
+    // A ray at y 6 passes over the 4 m boundary wall of Desert Compound.
+    const origin = { x: 0, y: 6, z: -20 };
+    const toward = { x: 0, y: 0, z: -1 };
+    expect(heightBefore).toBe(4);
+    const before = raycast(runtime.world, origin, toward, 60);
+    expect(before === null || before.solidIndex !== 1).toBe(true);
+
+    wall.box.max.y = 9;
+    expect(runtime.def).toBe(clone);
+    expect((runtime.def.solids[1] as { box: { max: { y: number } } }).box.max.y).toBe(9);
+    expect(runtime.world.solids[1]?.max.y).toBe(heightBefore);
+    expect(raycast(runtime.world, origin, toward, 60)).toEqual(before);
+
+    // Control: a runtime built after the edit sees the taller wall, so the ray can tell the two apart.
+    const rebuilt = buildMapRuntime(clone as unknown as MapDefinition);
+    const after = raycast(rebuilt.world, origin, toward, 60);
+    expect(after).not.toBeNull();
+    expect(after?.solidIndex).toBe(1);
+  });
+
+  it('a frozen shipped definition cannot be edited in strict mode', () => {
+    const wall = DESERT_COMPOUND.solids[1];
+    expect(wall).toBeDefined();
+    expect(() => {
+      (wall as unknown as { box: { max: { y: number } } }).box.max.y = 9;
+    }).toThrow(TypeError);
   });
 });
