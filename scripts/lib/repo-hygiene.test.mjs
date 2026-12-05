@@ -69,6 +69,7 @@ describe('skeleton files (TSD-01, TSD-09, TSD-10)', () => {
     expect(pkg.private).toBe(true);
     expect(text('.npmrc')).toContain('save-exact=true');
     expect(text('.npmrc')).toContain('engine-strict=true');
+    expect(text('.npmrc')).toContain('ignore-scripts=true');
   });
   it('has the infra cdk.json of deployment-architecture 4.1', () => {
     expect(JSON.parse(text('infra/cdk.json'))).toEqual({
@@ -113,5 +114,36 @@ describe('vitest configuration (TSD-04)', () => {
     function text() {
       return readFileSync(join(ROOT, 'config/coverage-scope.json'), 'utf8');
     }
+  });
+});
+
+describe('README seam text (T-WFN-11)', () => {
+  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+  const seam = readme.slice(readme.indexOf('## Test-only variables for the CDK build'), readme.indexOf('## Adding a unit'));
+
+  it('has the seam section and names the nonce, its file and the hook', () => {
+    expect(seam.length).toBeGreaterThan(200);
+    expect(seam).toContain('SZ_SEAM_NONCE');
+    expect(seam).toContain('reports/.seam-nonce-<nonce>');
+    expect(seam).toContain('scripts/cdk-build-hook.mjs');
+    expect(seam).toContain('SZ_SKIP_WEB_BUILD');
+    expect(seam).toContain('SZ_SITE_ASSET_PATH');
+  });
+
+  it('no longer tells operators to prefix the pair by hand', () => {
+    for (const stale of ['as a prefix of one command', 'never export them', 'They must be set together', 'a stale shell variable cannot publish the wrong folder']) {
+      expect(readme, stale).not.toContain(stale);
+    }
+    expect(seam).toContain('Do not set them yourself');
+  });
+
+  it('keeps the strings the site-infrastructure test asserts (the context flag and the install script)', () => {
+    expect(readme).toContain('-c sz-no-publish=true');
+    expect(readme).toContain('MS-VERIFY-INSTALL');
+    expect(readme).toContain('site-infrastructure');
+  });
+
+  it('states the cleanup cases and the sweep age', () => {
+    for (const word of ['SIGINT', 'SIGTERM', 'four hours', 'SIGKILL']) expect(seam).toContain(word);
   });
 });

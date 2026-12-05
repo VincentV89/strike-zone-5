@@ -1,0 +1,245 @@
+// T-RN-60 to T-RN-65 (scene graph built from the plan; business-logic-model-renderer BR-RN-40 to
+// BR-RN-45, BR-RN-51). HELD: this file imports a three-bound module, which the current lint rule
+// forbids in a test file until RQ-RN-2 adds `**/*.three.test.ts` to BROWSER_BOUND_FILES. See the
+// README next to it. It is written against the property names recalled for three 0.171.0 and has
+// never run against the real library (no install). The stand-in run used a recording fake of three
+// that follows the same names.
+
+import { beforeAll, describe, expect, it } from 'vitest';
+import { BufferGeometry, CanvasTexture, DirectionalLight, Group, HemisphereLight, Mesh, MeshLambertMaterial, RepeatWrapping, SRGBColorSpace } from 'three';
+import { ASSET_RNG_SEED, AssetLoader } from '../assets/index';
+import type { LoadedAssets } from '../assets/index';
+import { getMap } from '../maps/index';
+import { QUALITY_PROFILES } from '../quality-profile/index';
+import { createRng } from '../sim-core/index';
+import { planQuality } from './quality-plan';
+import { RENDERER_CONFIG } from './renderer-config';
+import { planScene } from './scene-plan';
+import type { ScenePlan } from './scene-plan';
+import { buildScene, disposeBuilt, setShadowMapSize } from './scene-build.three';
+import type { BuiltScene, Disposable } from './scene-build.three';
+
+const MAP = getMap('desert-compound');
+let ASSETS: LoadedAssets<HTMLCanvasElement>;
+let PLAN: ScenePlan;
+
+const QUALITY = (() => {
+  const plan = planQuality(QUALITY_PROFILES.medium, 1280, 720);
+  if (plan === null) throw new Error('quality plan');
+  return plan;
+})();
+
+beforeAll(async () => {
+  const loader = new AssetLoader<HTMLCanvasElement>({
+    quality: QUALITY_PROFILES.medium,
+    rng: createRng(ASSET_RNG_SEED).fork('assets'),
+    surfaces: { create: () => ({}) as unknown as HTMLCanvasElement },
+  });
+  ASSETS = await loader.load(MAP, () => undefined);
+  PLAN = planScene(MAP, ASSETS);
+});
+
+function build(maxAnisotropy = 16, created: Disposable[] = []): BuiltScene {
+  return buildScene(PLAN, ASSETS, QUALITY, 75, 16 / 9, maxAnisotropy, created);
+}
+
+function checksum(values: ArrayLike<number>): number {
+  let sum = 0;
+  for (let i = 0; i < values.length; i += 1) sum = (sum * 31 + (values[i] ?? 0)) % 1000000007;
+  return sum;
+}
+
+function meshes(built: BuiltScene): Mesh[] {
+  const out: Mesh[] = [];
+  built.host.scene.traverse((o) => {
+    if (o instanceof Mesh) out.push(o);
+  });
+  return out;
+}
+
+describe('map meshes (T-RN-60, T-RN-61, BR-RN-40, BR-RN-42)', () => {
+  it('has one static, shadowed Lambert mesh per planned batch', () => {
+    const built = build();
+    const all = meshes(built);
+    expect(all.length).toBe(PLAN.batches.length);
+    expect(all.length).toBe(8);
+    for (const mesh of all) {
+      expect(mesh.castShadow).toBe(true);
+      expect(mesh.receiveShadow).toBe(true);
+      expect(mesh.matrixAutoUpdate).toBe(false);
+      expect(mesh.material).toBeInstanceOf(MeshLambertMaterial);
+      expect(mesh.material.map).toBeInstanceOf(CanvasTexture);
+    }
+    const group = built.host.scene.children.find((c) => c.name === 'sz-map');
+    expect(group).toBeInstanceOf(Group);
+    expect(group?.children.length).toBe(8);
+  });
+
+  it('uses sRGB, repeat wrapping and an anisotropy of at most 4', () => {
+    for (const [hardware, expected] of [[16, RENDERER_CONFIG.ANISOTROPY_MAX], [2, 2], [0, 1], [1, 1]] as const) {
+      const built = build(hardware);
+      for (const texture of built.textures) {
+        expect(texture.colorSpace).toBe(SRGBColorSpace);
+        expect(texture.wrapS).toBe(RepeatWrapping);
+        expect(texture.wrapT).toBe(RepeatWrapping);
+        expect(texture.anisotropy).toBe(expected);
+      }
+      expect(built.textures.length).toBe(8);
+    }
+  });
+});
+
+describe('shared typed arrays (T-RN-62, BR-RN-43)', () => {
+  it('shares the asset arrays and never writes to them', () => {
+    const before = ASSETS.geometry.map((b) => [checksum(b.positions), checksum(b.normals), checksum(b.uvs), checksum(b.indices)]);
+    const created: Disposable[] = [];
+    const built = build(16, created);
+    for (const mesh of meshes(built)) {
+      const batchIndex = PLAN.batches.find((entry) => 'sz-batch-' + entry.materialId === mesh.name)?.index ?? -1;
+      const batch = ASSETS.geometry[batchIndex];
+      expect(batch).not.toBeUndefined();
+      if (batch === undefined) continue;
+      expect(mesh.geometry.getAttribute('position').array).toBe(batch.positions);
+      expect(mesh.geometry.getAttribute('normal').array).toBe(batch.normals);
+      expect(mesh.geometry.getAttribute('uv').array).toBe(batch.uvs);
+      expect(mesh.geometry.getIndex()?.array).toBe(batch.indices);
+    }
+    disposeBuilt(built, created);
+    const after = ASSETS.geometry.map((b) => [checksum(b.positions), checksum(b.normals), checksum(b.uvs), checksum(b.indices)]);
+    expect(after).toEqual(before);
+  });
+});
+
+describe('scene graph (T-RN-63, T-RN-64, BR-RN-44, BR-RN-45)', () => {
+  it('has stable anchors, the camera in the scene and the view model under the camera', () => {
+    const built = build();
+    const { scene, camera, anchors } = built.host;
+    expect(Object.isFrozen(built.host)).toBe(true);
+    expect(Object.isFrozen(anchors)).toBe(true);
+    expect(scene.children).toContain(camera);
+    expect(scene.children).toContain(anchors.actors);
+    expect(scene.children).toContain(anchors.effects);
+    expect(camera.children).toContain(anchors.viewModel);
+    expect(scene.children).not.toContain(anchors.viewModel);
+    expect(anchors.actors.name).toBe('sz-actors');
+    expect(anchors.effects.name).toBe('sz-effects');
+    expect(anchors.viewModel.name).toBe('sz-viewmodel');
+    expect(camera.rotation.order).toBe('YXZ');
+  });
+
+  it('builds the lights, fog, background, camera and shadow camera from the plan', () => {
+    const built = build();
+    const { scene, camera } = built.host;
+    const sun = built.sun;
+    expect(sun).toBeInstanceOf(DirectionalLight);
+    expect(sun.castShadow).toBe(true);
+    expect(sun.intensity).toBe(PLAN.sun.intensity);
+    expect(sun.color.getHex()).toBe(PLAN.sun.colour);
+    expect([sun.position.x, sun.position.y, sun.position.z]).toEqual([PLAN.sun.position.x, PLAN.sun.position.y, PLAN.sun.position.z]);
+    expect([sun.target.position.x, sun.target.position.y, sun.target.position.z]).toEqual([PLAN.sun.target.x, PLAN.sun.target.y, PLAN.sun.target.z]);
+    expect(scene.children).toContain(sun.target);
+    const fit = PLAN.sun.shadow;
+    const shadowCamera = sun.shadow.camera;
+    expect([shadowCamera.left, shadowCamera.right, shadowCamera.bottom, shadowCamera.top]).toEqual([fit.left, fit.right, fit.bottom, fit.top]);
+    expect([shadowCamera.near, shadowCamera.far]).toEqual([fit.near, fit.far]);
+    expect([shadowCamera.up.x, shadowCamera.up.y, shadowCamera.up.z]).toEqual([fit.reference.x, fit.reference.y, fit.reference.z]);
+    expect(sun.shadow.mapSize.x).toBe(QUALITY.shadowMapSize);
+    expect(sun.shadow.mapSize.y).toBe(QUALITY.shadowMapSize);
+    expect(sun.shadow.bias).toBe(RENDERER_CONFIG.SHADOW_BIAS);
+    expect(sun.shadow.normalBias).toBe(RENDERER_CONFIG.SHADOW_NORMAL_BIAS);
+    const hemisphere = scene.children.find((c) => c instanceof HemisphereLight);
+    expect(hemisphere).toBeInstanceOf(HemisphereLight);
+    if (hemisphere instanceof HemisphereLight) {
+      expect(hemisphere.intensity).toBe(PLAN.hemisphere.intensity);
+      expect(hemisphere.color.getHex()).toBe(PLAN.hemisphere.sky);
+      expect(hemisphere.groundColor.getHex()).toBe(PLAN.hemisphere.ground);
+    }
+    expect(PLAN.fog).not.toBeNull();
+    expect(scene.fog?.color.getHex()).toBe(PLAN.fog?.colour);
+    expect([scene.fog && 'near' in scene.fog ? scene.fog.near : -1, scene.fog && 'far' in scene.fog ? scene.fog.far : -1]).toEqual([PLAN.fog?.near, PLAN.fog?.far]);
+    expect((scene.background as { getHex(): number }).getHex()).toBe(PLAN.background);
+    expect(camera.far).toBe(PLAN.cameraFar);
+    expect(camera.fov).toBe(75);
+    expect([camera.position.x, camera.position.y, camera.position.z]).toEqual([PLAN.initialEye.x, PLAN.initialEye.y, PLAN.initialEye.z]);
+  });
+
+  it('reallocates the shadow map only through setShadowMapSize', () => {
+    const built = build();
+    let disposed = 0;
+    built.sun.shadow.map = { dispose: () => void (disposed += 1) } as unknown as typeof built.sun.shadow.map;
+    setShadowMapSize(built.sun, 2048);
+    expect(disposed).toBe(1);
+    expect(built.sun.shadow.map).toBeNull();
+    expect(built.sun.shadow.mapSize.x).toBe(2048);
+    setShadowMapSize(built.sun, 512);
+    expect(disposed).toBe(1);
+    expect(built.sun.shadow.mapSize.y).toBe(512);
+  });
+});
+
+describe('scene disposer (T-RN-65, BR-RN-51)', () => {
+  function instrument(built: BuiltScene): { geometries: number; materials: number; textures: number } {
+    const counts = { geometries: 0, materials: 0, textures: 0 };
+    for (const mesh of meshes(built)) {
+      const geometry = mesh.geometry;
+      const material = mesh.material;
+      const texture = material.map;
+      const g = geometry.dispose.bind(geometry);
+      const m = material.dispose.bind(material);
+      geometry.dispose = () => {
+        counts.geometries += 1;
+        g();
+      };
+      material.dispose = () => {
+        counts.materials += 1;
+        m();
+      };
+      if (texture !== null && texture !== undefined) {
+        const t = texture.dispose.bind(texture);
+        texture.dispose = () => {
+          counts.textures += 1;
+          t();
+        };
+      }
+    }
+    return counts;
+  }
+
+  it('disposes every geometry, material and texture and empties the graph', () => {
+    const created: Disposable[] = [];
+    const built = build(16, created);
+    const counts = instrument(built);
+    disposeBuilt(built, created);
+    expect(counts.geometries).toBeGreaterThanOrEqual(8);
+    expect(counts.materials).toBeGreaterThanOrEqual(8);
+    expect(counts.textures).toBeGreaterThanOrEqual(8);
+    expect(built.host.scene.children.length).toBe(0);
+    expect(built.host.anchors.actors.children.length).toBe(0);
+  });
+
+  it('disposes what actor-view forgot in an anchor', () => {
+    const built = build();
+    let disposed = 0;
+    const stray = new Mesh(new BufferGeometry(), new MeshLambertMaterial());
+    stray.geometry.dispose = () => void (disposed += 1);
+    built.host.anchors.actors.add(stray);
+    disposeBuilt(built, []);
+    expect(disposed).toBeGreaterThanOrEqual(1);
+  });
+
+  it('continues past a throwing dispose and is idempotent', () => {
+    const created: Disposable[] = [];
+    const built = build(16, created);
+    const all = meshes(built);
+    const first = all[0];
+    if (first === undefined) throw new Error('no mesh');
+    first.geometry.dispose = () => {
+      throw new Error('dispose');
+    };
+    const counts = instrument(built);
+    expect(() => disposeBuilt(built, created)).not.toThrow();
+    expect(counts.materials).toBeGreaterThanOrEqual(7);
+    expect(() => disposeBuilt(built, created)).not.toThrow();
+    expect(() => disposeBuilt(null, [])).not.toThrow();
+  });
+});

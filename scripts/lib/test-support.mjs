@@ -1,5 +1,5 @@
 // Test helpers. Secret-shaped and forbidden-term fixtures are built at run time by joining
-// fragments, so no tracked file holds a literal that matches the repository's own scans (DS-6).
+// fragments, so no tracked file holds a literal that matches the repository's own scans.
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

@@ -35,18 +35,26 @@ It runs 23 checks in a fixed order and continues past a failed check. A check th
 | Exit code | Meaning |
 |---|---|
 | 0 | every check passed |
-| 1 | at least one gating check failed, or the run hit its time limit |
-| 2 | no gating check failed, but at least one check did not run |
+| 1 | at least one gating check failed, the run hit its time limit, or `verify` hit an internal error |
+| 2 | no gating check failed, but at least one check did not pass: it did not run, or a non-gating check (`licence-list`, `audit-infra`) failed |
 
-Exit 2 may be merged only when the delivery notes list each `not-run` check with its blocker. A `passed` result needs a recorded run. A check that evaluated zero inputs (for example coverage over zero core files) is `not-run`.
+A failed check never gives exit 0. Exit 2 may be merged only when the delivery notes list each `not-run` check with its blocker and each failed non-gating check with its finding. A `passed` result needs a recorded run. A check that evaluated zero inputs (for example coverage over zero core files) is `not-run`.
+
+`audit-web` and `audit-infra` run `npm audit --audit-level=high` over every dependency of their workspace, build tools included (Vite, esbuild, rollup, aws-cdk, tsx). The root tooling (ESLint, Vitest, TypeScript, Prettier) is not audited by any row. `npm ci` runs with `ignore-scripts=true` (see `.npmrc`).
+
+`verify` writes `reports/verify.json`, `reports/verify.md` and, after a successful install, `reports/licences.json`. `reports/` is not committed. The delivery docs copy those files into the repository after a run.
 
 Time limits can be overridden with `SZ_VERIFY_TIMEOUT_<ROW>_S` (10 to 3600 seconds) and `SZ_VERIFY_TIMEOUT_TOTAL_S` (120 to 14400 seconds). Out-of-range values are ignored.
 
 ## Test-only variables for the CDK build
 
-`SZ_SKIP_WEB_BUILD=1` and `SZ_SITE_ASSET_PATH=<dir>` let `verify` synthesize the stack without building the web app. They must be set together. The build hook refuses either one alone. The stack app also refuses the pair unless the run carries the CDK context flag `-c sz-no-publish=true`, which only `verify` (row `cdk-synth`) passes and a deploy never does. So neither a single stale variable nor a stale pair can publish the fixture. A real `cdk deploy --all` sets neither variable and builds `web/dist` first.
+`verify` synthesizes the stack without building the web app through three variables: `SZ_SKIP_WEB_BUILD=1`, `SZ_SITE_ASSET_PATH=<dir>` and a per-run `SZ_SEAM_NONCE`. Do not set them yourself. `verify` removes all three from the environment of every command it runs, even when they are exported in your shell, and gives them to the one `cdk synth` command only. For the length of that row it writes the file `reports/.seam-nonce-<nonce>`, whose content is the nonce, and it removes the file when the row ends, including after a failure, a time limit, an internal error, SIGINT and SIGTERM.
 
-Teardown is plain `npx --no-install cdk destroy --all` from `infra/`, with neither variable set. It runs the same build hook, so it needs a working web build. If that is not possible, delete the CloudFormation stack from the console or with `aws cloudformation delete-stack`.
+The build hook (`scripts/cdk-build-hook.mjs`) skips the web build only when all three variables are set, the nonce is 32 lower-case hexadecimal characters, and that file exists and holds the nonce. Any other combination that includes one of the three is refused with exit 1, except `SZ_SKIP_WEB_BUILD` with a value other than `1` and nothing else, which builds. So a stale export in a shell cannot skip the web build of `cdk deploy --all` or publish the synth fixture, because no verify run is live for its nonce. If the hook refuses, unset all three variables. The refusal messages never print the value of a variable.
+
+`verify` also adds the context flag `-c sz-no-publish=true` to the synth command, which only `verify` (row `cdk-synth`) passes and a deploy never does. The stack app refuses the fixture without that flag. A real `cdk deploy --all` sets none of the three variables and builds `web/dist` first.
+
+A run that is killed hard (SIGKILL, power loss) can leave its nonce file in `reports/`. It does nothing without the matching exported nonce, and the next `verify` deletes nonce files older than four hours. The old teardown form that put the variable pair in front of `cdk destroy` is refused by the hook now: tear down with a plain `npx --no-install cdk destroy --all` from `infra/` (which builds `web/dist` first), or delete the stack in the CloudFormation console or with `aws cloudformation delete-stack`. Teardown runs the same build hook, so `cdk destroy` needs a working web build; if that is not possible, delete the stack directly.
 
 ## Adding a unit
 

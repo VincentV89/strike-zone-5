@@ -70,12 +70,20 @@ describe('exit code function (VT-8)', () => {
   const f = row('b', 'failed');
   const fNonGating = row('c', 'failed', false);
   const n = row('d', 'not-run');
-  it('0 only when every row passed', () => expect(computeExitCode([p, p])).toBe(0));
+  it('0 only when every row passed', () => {
+    expect(computeExitCode([p, p])).toBe(0);
+    expect(computeExitCode([p, fNonGating])).not.toBe(0);
+  });
   it('1 for any gating failure, even with not-run rows', () => expect(computeExitCode([p, f, n])).toBe(1));
   it('2 when nothing failed but some row did not run', () => expect(computeExitCode([p, n])).toBe(2));
   it('a non-gating failure alone does not give 1', () => {
-    expect(computeExitCode([p, fNonGating])).toBe(0);
+    expect(computeExitCode([p, fNonGating])).not.toBe(1);
     expect(computeExitCode([p, fNonGating, n])).toBe(2);
+  });
+  it('a failed non-gating row never gives 0: it gives 2 so the delivery notes must list it', () => {
+    expect(computeExitCode([p, fNonGating])).toBe(2);
+    expect(computeExitCode([fNonGating])).toBe(2);
+    expect(computeExitCode([p, f, fNonGating])).toBe(1);
   });
   it('a timeout or internal error is always 1, never 0 or 2', () => {
     expect(computeExitCode([p], 'timeout')).toBe(1);
@@ -90,7 +98,7 @@ describe('report files', () => {
     expect(report.schemaVersion).toBe('1');
     expect(report.summary.nonGatingFailures).toEqual(['c']);
     expect(report.pinsVerifiedByInstall).toBe(false);
-    expect(report.exitCode).toBe(0);
+    expect(report.exitCode).toBe(2);
   });
   it('renders markdown with every row and the approvals heading', () => {
     const report = buildReport({ rows: [row('a', 'passed'), row('d', 'not-run')], node: 'v24', now: new Date() });

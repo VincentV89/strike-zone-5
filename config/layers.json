@@ -12,6 +12,6 @@
       "dirs": ["input", "platform-support", "assets", "renderer", "actor-view", "audio"]
     },
     { "id": "L5", "dirs": ["sz-ui", "hud", "hud-extra", "app-flow", "ui-screens"] },
-    { "id": "L6", "dirs": ["game-runtime"] }
+    { "id": "L6", "dirs": ["game-runtime", "scenario-harness"] }
   ]
 }

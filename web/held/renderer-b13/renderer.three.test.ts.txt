@@ -1,0 +1,95 @@
+// T-RN-66 (a canvas without WebGL2 gives webgl2-unavailable) and T-RN-67 (a bad asset set gives
+// init-invalid before any getContext call); BR-RN-04, BR-RN-05. HELD like scene-build.three.test.ts
+// (RQ-RN-2). Never run against the real three library.
+
+import { beforeAll, describe, expect, it } from 'vitest';
+import { ASSET_RNG_SEED, AssetLoader } from '../assets/index';
+import type { LoadedAssets } from '../assets/index';
+import { getMap } from '../maps/index';
+import { QUALITY_PROFILES } from '../quality-profile/index';
+import { DEFAULT_SETTINGS } from '../settings/index';
+import { createRng } from '../sim-core/index';
+import { RendererInitError } from './renderer-errors';
+import { createRenderer } from './renderer.three';
+import type { RendererOptions } from './renderer.three';
+
+const MAP = getMap('desert-compound');
+let ASSETS: LoadedAssets<HTMLCanvasElement>;
+
+beforeAll(async () => {
+  const loader = new AssetLoader<HTMLCanvasElement>({
+    quality: QUALITY_PROFILES.medium,
+    rng: createRng(ASSET_RNG_SEED).fork('assets'),
+    surfaces: { create: () => ({}) as unknown as HTMLCanvasElement },
+  });
+  ASSETS = await loader.load(MAP, () => undefined);
+});
+
+function fakeCanvas(): { canvas: HTMLCanvasElement; calls: () => number } {
+  let calls = 0;
+  const canvas = {
+    clientWidth: 1280,
+    clientHeight: 720,
+    getContext: () => {
+      calls += 1;
+      return null;
+    },
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  } as unknown as HTMLCanvasElement;
+  return { canvas, calls: () => calls };
+}
+
+function options(): RendererOptions {
+  return { map: MAP, assets: ASSETS, profile: QUALITY_PROFILES.medium, settings: DEFAULT_SETTINGS };
+}
+
+function reasonOf(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (caught) {
+    if (caught instanceof RendererInitError) return caught.reason;
+    return 'other:' + String(caught);
+  }
+  return 'no-throw';
+}
+
+describe('createRenderer start-up failures (T-RN-66, T-RN-67)', () => {
+  it('gives webgl2-unavailable when the canvas cannot create a context', () => {
+    const { canvas, calls } = fakeCanvas();
+    expect(reasonOf(() => createRenderer(canvas, options()))).toBe('webgl2-unavailable');
+    expect(calls()).toBeGreaterThan(0);
+    try {
+      createRenderer(canvas, options());
+    } catch (caught) {
+      expect(caught).toBeInstanceOf(RendererInitError);
+      expect((caught as RendererInitError).cause).toBeInstanceOf(Error);
+    }
+  });
+
+  it('gives init-invalid for a bad asset set before any getContext call', () => {
+    const bad: RendererOptions[] = [
+      { ...options(), assets: { ...ASSETS, mapId: 'industrial-warehouse' } },
+      { ...options(), assets: { ...ASSETS, geometry: ASSETS.geometry.slice(1) } },
+      { ...options(), assets: null as unknown as LoadedAssets<HTMLCanvasElement> },
+      { ...options(), map: null as unknown as RendererOptions['map'] },
+    ];
+    for (const init of bad) {
+      const { canvas, calls } = fakeCanvas();
+      expect(reasonOf(() => createRenderer(canvas, init))).toBe('init-invalid');
+      expect(calls()).toBe(0);
+    }
+  });
+
+  it('gives init-invalid for a missing init object or canvas, never another error type', () => {
+    const { canvas } = fakeCanvas();
+    expect(reasonOf(() => createRenderer(canvas, null as unknown as RendererOptions))).toBe('init-invalid');
+    expect(reasonOf(() => createRenderer(null as unknown as HTMLCanvasElement, options()))).toBe('init-invalid');
+    const throwing = {
+      get map(): never {
+        throw new Error('getter');
+      },
+    } as unknown as RendererOptions;
+    expect(reasonOf(() => createRenderer(canvas, throwing))).toBe('init-invalid');
+  });
+});
