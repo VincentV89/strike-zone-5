@@ -1,4 +1,4 @@
-// C-8: `npm audit` evaluation and waivers (SEC-WF-05, security-design 5.3).
+// C-8: `npm audit` evaluation and waivers (SEC-WF-05).
 // Pure functions: the clock and the output are injected, so tests need no network.
 
 import { approvalProblem, parseDate } from './config.mjs';

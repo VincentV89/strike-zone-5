@@ -1,4 +1,4 @@
-// Config loading with fail-closed validation (P-1, DS-11).
+// Config loading with fail-closed validation.
 // A missing or malformed gating config is an error that the owning check turns into `failed`.
 // It is never treated as an empty list.
 
@@ -133,7 +133,7 @@ export function layerRanks(layersConfig) {
   return ranks;
 }
 
-/** Integer timeout override from the environment. Out-of-range values are ignored (DS-16). */
+/** Integer timeout override from the environment. Out-of-range values are ignored. */
 export function parseTimeoutEnv(env, name, defaultSeconds, min = 10, max = 3600) {
   const raw = env[name];
   if (raw === undefined || raw === '') return { seconds: defaultSeconds, note: null };

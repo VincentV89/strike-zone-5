@@ -107,7 +107,14 @@ export function buildBoundaryConfigs(layersConfig) {
   return configs;
 }
 
-/** Network modules are banned in scripts/ so verify makes no network call of its own. */
+export const NETWORK_GLOBALS = ['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource'];
+
+/**
+ * Network modules and network globals are banned in scripts/ so verify makes no network call of
+ * its own (SEC-WF-12). Not covered, and recorded as RR-WF-8: dynamic import(), require, and a
+ * child process that runs an arbitrary program. `npm ci` and `npm audit` are the only child
+ * processes that use the network, and both are static catalogue rows.
+ */
 export function buildScriptNetworkBan() {
   const names = NETWORK_MODULES.flatMap((m) => [m, `node:${m}`]);
   return {
@@ -117,6 +124,10 @@ export function buildScriptNetworkBan() {
       'no-restricted-imports': [
         'error',
         { paths: names.map((name) => ({ name, message: 'verify must make no network call.' })) },
+      ],
+      'no-restricted-globals': [
+        'error',
+        ...NETWORK_GLOBALS.map((name) => ({ name, message: 'verify must make no network call.' })),
       ],
     },
   };

@@ -53,6 +53,22 @@ describe('check catalogue (TSD-07)', () => {
     const secs = (id) => CATALOGUE.find((r) => r.id === id).timeout.seconds;
     expect([secs('install'), secs('audit-web'), secs('format'), secs('cdk-synth'), secs('secret-scan')]).toEqual([600, 120, 600, 300, 120]);
   });
+  it('gives the test row a 900 s default and keeps the run limit as the overall bound', () => {
+    const test = CATALOGUE.find((r) => r.id === 'test');
+    expect(timeoutFor(test, {}).seconds).toBe(900);
+    expect(timeoutFor(test, { SZ_VERIFY_TIMEOUT_TEST_S: '3600' }).seconds).toBe(3600);
+  });
+  it('audits dev dependencies too, so the build toolchain (vite, esbuild, rollup) is covered', () => {
+    for (const id of ['audit-web', 'audit-infra']) {
+      const args = CATALOGUE.find((r) => r.id === id).commands[0].args;
+      expect(args).not.toContain('--omit=dev');
+      expect(args).toContain('--audit-level=high');
+    }
+  });
+  it('passes the per-invocation no-publish context flag to cdk synth', () => {
+    const args = CATALOGUE.find((r) => r.id === 'cdk-synth').commands[0].args;
+    expect(args.slice(-2)).toEqual(['-c', 'sz-no-publish=true']);
+  });
   it('records command text from the catalogue only', () => {
     expect(commandText(CATALOGUE.find((r) => r.id === 'install'))).toBe('npm ci');
     expect(commandText(CATALOGUE.find((r) => r.id === 'secret-scan'))).toBe('in-process:secret-scan');

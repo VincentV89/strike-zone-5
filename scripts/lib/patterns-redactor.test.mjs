@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { compilePatterns, findSecretMatches } from './patterns.mjs';
-import { LineRedactor, OutputCapture, redactLine, redactText } from './redactor.mjs';
+import { HOLD, LineRedactor, OutputCapture, redactLine, redactText } from './redactor.mjs';
 import { fake } from './test-support.mjs';
 
 const ids = (text) => findSecretMatches(text).map((m) => m.patternId);
@@ -97,11 +97,14 @@ describe('streaming redactor (VT-2)', () => {
     expect(out).not.toContain('more');
   });
 
-  it('fails closed on a very long unbroken run', () => {
+  it('fails closed on a very long unbroken run: one marker, the last HOLD characters stay (T-WFN-6)', () => {
     const out = collect(['A'.repeat(70000), 'B'.repeat(10), '\nnext line\n']);
     expect(out).toContain('[redacted: unbroken run of');
+    expect(out).not.toContain('[redacted: unbroken run of 70010');
     expect(out).toContain('next line');
-    expect(out.length).toBeLessThan(500);
+    // The marker line does not end the line (the run has not ended), and at most HOLD characters of
+    // the run are released afterwards.
+    expect(out.length).toBeLessThan(HOLD + 200);
   });
 
   it('releases text before a long run and keeps the run pending', () => {

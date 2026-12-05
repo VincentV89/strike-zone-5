@@ -3,7 +3,7 @@
 // (at most 255) so matching is linear and no pattern can backtrack catastrophically.
 //
 // Do not write a literal that matches one of these shapes anywhere else in the repository.
-// Tests build their fixtures at run time by concatenating fragments (see DS-6).
+// Tests build their fixtures at run time by concatenating fragments.
 
 export const SECRET_PATTERNS = Object.freeze([
   {
@@ -47,6 +47,17 @@ export const SECRET_PATTERNS = Object.freeze([
     flags: '',
   },
 ]);
+
+/**
+ * The PEM footer shape (security design 5.2). It sits next to the header on purpose, but it is
+ * NOT a ninth secret id: it never enters SECRET_PATTERNS, so the secret scan and the id table of
+ * the tests are unchanged. The redactor uses it to find where an inline key ends. The longest
+ * footer is 88 characters.
+ */
+export const PEM_FOOTER_SOURCE = '-----END(?: [A-Z]{1,20}){0,3} PRIVATE KEY-----';
+
+/** A fresh global regular expression for the PEM footer. */
+export const compilePemFooter = () => new RegExp(PEM_FOOTER_SOURCE, 'g');
 
 /** Longest possible match is well under this, so a 512-byte chunk overlap never misses one. */
 export const MAX_PATTERN_SPAN = 512;
