@@ -85,3 +85,59 @@ describe('entry limit (T-WC-106)', () => {
     expect(l.tryApply(COMBAT_CONFIG.MAX_LEDGER_ENTRIES, 't')).toBe(true);
   });
 });
+
+// T-WCN-7 and T-WCD-6 (finding F-WCN-2, detector I-1, amendment AM-DSN-WC-3). The cap does not detect a
+// missed clear(): a repeat is refused with false, nothing is stored and nothing throws.
+describe('missed clear is silent; the cap does not detect it (T-WCN-7, T-WCD-6)', () => {
+  const applyRound = (l: DamageLedger, firstShot: number, count: number): number => {
+    let applied = 0;
+    for (let s = firstShot; s < firstShot + count; s += 1) if (l.tryApply(s, 'b1')) applied += 1;
+    return applied;
+  };
+
+  it('a replay of the same 50 shot ids without clear applies 0, keeps size 50 and does not throw', () => {
+    const l = new DamageLedger();
+    expect(applyRound(l, 0, 50)).toBe(50); // control: the first pass applied all 50
+    expect(l.size).toBe(50);
+    expect(() => applyRound(l, 0, 50)).not.toThrow();
+    expect(applyRound(l, 0, 50)).toBe(0);
+    expect(l.size).toBe(50);
+    l.clear();
+    expect(applyRound(l, 0, 50)).toBe(50);
+    expect(l.size).toBe(50);
+  });
+
+  it('the cap fires only after unique ids pile up, never for a repeat (size stays 50 over 200 replays)', () => {
+    const l = new DamageLedger();
+    applyRound(l, 0, 50);
+    for (let round = 0; round < 200; round += 1) expect(applyRound(l, 0, 50)).toBe(0);
+    expect(l.size).toBe(50);
+  });
+
+  it('T-WCD-6: the detector arithmetic over clean, cleared, missed-clear and partial rounds', () => {
+    // I-1 in test-local form: what a round applied against what it attempted, plus the ledger size.
+    const round = (l: DamageLedger, first: number, n: number) => ({
+      attempted: n,
+      applied: applyRound(l, first, n),
+      size: l.size,
+    });
+    const clean = round(new DamageLedger(), 0, 50);
+    expect([clean.applied, clean.attempted, clean.size]).toEqual([50, 50, 50]);
+
+    const cleared = new DamageLedger();
+    applyRound(cleared, 0, 50);
+    cleared.clear();
+    const afterClear = round(cleared, 0, 50);
+    expect([afterClear.applied, afterClear.attempted, afterClear.size]).toEqual([50, 50, 50]);
+
+    const missed = new DamageLedger();
+    applyRound(missed, 0, 50);
+    const afterMiss = round(missed, 0, 50);
+    expect([afterMiss.applied, afterMiss.attempted, afterMiss.size]).toEqual([0, 50, 50]);
+
+    const partial = new DamageLedger();
+    applyRound(partial, 0, 50);
+    const afterPartial = round(partial, 25, 50);
+    expect([afterPartial.applied, afterPartial.attempted, afterPartial.size]).toEqual([25, 50, 75]);
+  });
+});

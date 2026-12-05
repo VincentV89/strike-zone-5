@@ -94,6 +94,7 @@ interface Aim {
 /**
  * A full magazine, the spec reserve (or opts.reserve when it is a non-negative safe integer),
  * phase ready, cooldown 0, not scoped. Throws InvariantError for an unknown weapon id.
+ * Mutated in place by this unit only. Never freeze, seal or replace; copy fields for a view.
  */
 export function createWeapon(id: WeaponId, opts?: { readonly reserve?: number }): WeaponState {
   const spec = specFor(id);
