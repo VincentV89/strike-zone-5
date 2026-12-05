@@ -112,7 +112,8 @@ export class BotImpl implements BotInstance {
   planCount: number;
   pathQueries: number;
   rayCount: number;
-  searchCount: number;
+  hiddenSearches: number;
+  flankSearches: number;
   gateRejects: number;
 
   constructor(id: string, pos: Vec3, facing: Vec3, difficulty: DifficultyId, rng: Rng) {
@@ -175,7 +176,8 @@ export class BotImpl implements BotInstance {
     this.planCount = 0;
     this.pathQueries = 0;
     this.rayCount = 0;
-    this.searchCount = 0;
+    this.hiddenSearches = 0;
+    this.flankSearches = 0;
     this.gateRejects = 0;
   }
 
@@ -310,7 +312,8 @@ export interface DebugCounters {
   readonly planCount: number;
   readonly pathQueries: number;
   readonly rayCount: number;
-  readonly searchCount: number;
+  readonly hiddenSearches: number;
+  readonly flankSearches: number;
   readonly gateRejects: number;
 }
 
@@ -322,7 +325,8 @@ export function debugCounters(bot: BotInstance): DebugCounters {
       planCount: 0,
       pathQueries: 0,
       rayCount: 0,
-      searchCount: 0,
+      hiddenSearches: 0,
+      flankSearches: 0,
       gateRejects: 0,
     });
   }
@@ -330,7 +334,8 @@ export function debugCounters(bot: BotInstance): DebugCounters {
     planCount: b.planCount,
     pathQueries: b.pathQueries,
     rayCount: b.rayCount,
-    searchCount: b.searchCount,
+    hiddenSearches: b.hiddenSearches,
+    flankSearches: b.flankSearches,
     gateRejects: b.gateRejects,
   });
 }

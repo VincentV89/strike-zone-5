@@ -79,6 +79,23 @@ export interface BotInit {
 
 export type NoiseEvent = Extract<SimEvent, { readonly type: 'NoiseEmitted' }>;
 
+/**
+ * The pacing flags of one stepBot call, set by the caller (bot-director).
+ *
+ * perceive: the bot may look for the player on this call (see()). Hearing runs on every call.
+ *
+ * replan: this call may do the work that costs a search. It paces routine route replans and, since
+ * AM-DSN-BA-2, it GATES the Engage tactic choice (flank, local reposition): that choice runs only
+ * on a call with replan true. Consequences for the caller:
+ *  - a bot that never receives replan never flanks and never repositions in Engage, and nothing
+ *    signals it (it still fires, takes cover and retreats);
+ *  - each bot must receive replan at least once every 60 ticks, or a Normal bot can miss the
+ *    5 s first-move rule of req-ai-engage AC3 (240 ticks to the first choice plus the wait);
+ *  - at most one bot per tick should receive replan for a roster of up to 20, which keeps the
+ *    flank searches of one tick at 2 or fewer; give every bot the same tick and 20 bots can run
+ *    their searches together.
+ * The per-bot phase (tick + roster index) mod period does this; see bot-director's schedule.
+ */
 export interface BotMode {
   readonly perceive: boolean;
   readonly replan: boolean;

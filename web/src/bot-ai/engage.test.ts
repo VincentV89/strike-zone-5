@@ -4,6 +4,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { isSimEvent } from '../sim-core/index';
+import { resolveShot } from '../combat/index';
+import type { DamageTarget } from '../combat/index';
 import type { Rng } from '../sim-core/index';
 import { BOT_CONFIG, DIFFICULTY_TICKS } from './bot-config';
 import { botView, debugCounters } from './bot-instance';
@@ -237,6 +239,24 @@ describe('aim error and the draw ledger (BR-BA-34, BR-BA-35, BR-BA-62)', () => {
     expect(rng.calls.nextInt).toBeLessThanOrEqual(1);
   });
 
+  it('T-BAN-2 nextGaussian calls equal two per drained shot for 3 difficulties x 10 seeds, with shots greater than 0', () => {
+    let cells = 0;
+    for (const id of ['easy', 'normal', 'hard'] as const) {
+      for (let seed = 1; seed <= 10; seed++) {
+        const rng = counting(seed);
+        const r = makeRig();
+        r.player.pos = v(-8, 0, 0);
+        const b = createBot({ id: 'b', spawn: { pos: v(-16, 0, 0), facing: v(1, 0, 0) }, difficulty: id, rng });
+        run(r, b, 200);
+        const shots = shotTicks(r).length;
+        expect(shots, id + ' seed ' + seed).toBeGreaterThan(0);
+        expect(rng.calls.nextGaussian, id + ' seed ' + seed).toBe(2 * shots);
+        cells += 1;
+      }
+    }
+    expect(cells).toBe(30);
+  });
+
   it('T-BA-47 the aim error is larger on Easy than on Hard (standard deviation of the angle)', () => {
     const spread = (id: DifficultyId): number => {
       const { r, b } = duel(id, 5);
@@ -423,4 +443,112 @@ describe('determinism and information flow (BR-BA-62, BR-BA-63, SEC-BA-06)', () 
   it('T-BA-137 a silent player out of reach changes nothing: positions beyond sight give identical runs', () => {
     expect(trace('hard', 7, v(59, 0, 59))).toBe(trace('hard', 7, v(-59, 0, 59)));
   });
+  // T-BAN-3 (SEC-BAN-06, AM-DSN-BA-6a). Engage starts in plain view; at tick 60 the player moves to
+  // one of two places that are more than 50 m from every bot position, so no sighting is possible.
+  // The facing of the bot during the grace must not tell the two apart.
+  const vanish = (id: DifficultyId, seed: number, to: Vec3): { facing: string[]; shots: number; engaged: boolean; sightings: number } => {
+    const r = makeRig();
+    r.player.pos = v(-8, 0, 0);
+    const b = spawn('b', -16, 0, id, seed);
+    const facing: string[] = [];
+    let engaged = false;
+    let sightings = 0;
+    let shotsAtVanish = 0;
+    for (let t = 0; t < 100; t++) {
+      if (t === 60) {
+        engaged = mb(b).state === 'Engage';
+        shotsAtVanish = shotTicks(r).length;
+        r.player.pos = to;
+      }
+      const before = mb(b).lastSeenTick;
+      step(r, b, mode(t % 6 === 0, t % 30 === 0));
+      if (t >= 60 && mb(b).lastSeenTick !== before) sightings += 1;
+      if (t >= 60) facing.push(JSON.stringify(mb(b).facing));
+    }
+    return { facing, shots: shotTicks(r).length - shotsAtVanish, engaged, sightings };
+  };
+
+  it('T-BAN-3 the facing during the loss grace is the same for two hidden positions (30 runs) and a visible position differs', () => {
+    let runs = 0;
+    let engagedRuns = 0;
+    for (const id of ['easy', 'normal', 'hard'] as const) {
+      for (let seed = 1; seed <= 10; seed++) {
+        const a = vanish(id, seed, v(58, 0, 58));
+        const b = vanish(id, seed, v(-58, 0, 58));
+        runs += 1;
+        if (a.engaged && b.engaged) engagedRuns += 1;
+        expect(a.facing, id + ' seed ' + seed).toEqual(b.facing);
+        expect(a.shots + b.shots).toBe(0);
+        expect(a.sightings + b.sightings).toBe(0);
+      }
+    }
+    expect(runs).toBe(30);
+    expect(engagedRuns).toBe(30);
+    // Control: two positions that the bot can see give different facing, so the comparison can fail.
+    const c = vanish('hard', 3, v(-8, 0, 6));
+    const d = vanish('hard', 3, v(-8, 0, -6));
+    expect(c.sightings + d.sightings).toBeGreaterThan(0);
+    expect(c.facing).not.toEqual(d.facing);
+  });
+});
+
+// T-BAN-8 (req-difficulty-parameters AC2): 100 seeded engagements per difficulty against a
+// stationary player, every drained shot resolved through the real resolveShot. The order is pinned,
+// not the values; the reaction ticks are the committed table.
+describe('difficulty ordering through the real shot resolution (T-BAN-8)', () => {
+  function playerTarget(pos: Vec3): DamageTarget {
+    return {
+      id: 'player', kind: 'player', health: 100, armor: 0, alive: true,
+      volumes: () => ({ body: { pos, radius: 0.35, height: 1.8 }, head: null }),
+      applyDamage: () => undefined,
+    };
+  }
+
+  function engagements(id: DifficultyId): { meanFirst: number; hitRate: number; withShot: number; shots: number } {
+    let firstSum = 0;
+    let withShot = 0;
+    let shots = 0;
+    let hits = 0;
+    for (let seed = 1; seed <= 100; seed++) {
+      const r = makeRig();
+      r.player.pos = v(-8, 0, 0);
+      const target = playerTarget(r.player.pos);
+      const b = spawn('bot-01', -16, 0, id, seed);
+      let entry = -1;
+      let first = -1;
+      for (let t = 0; t < 200; t++) {
+        step(r, b);
+        if (entry < 0 && mb(b).state === 'Engage') entry = t;
+        for (const shot of drainShots(b)) {
+          if (first < 0) first = t;
+          shots += 1;
+          const res = resolveShot(r.world, [target], shot, { id: 'bot-01', kind: 'bot' });
+          if (res.kind === 'target') hits += 1;
+        }
+      }
+      expect(entry).toBeGreaterThanOrEqual(0);
+      if (first >= 0) {
+        withShot += 1;
+        firstSum += first - entry;
+      }
+    }
+    return { meanFirst: firstSum / Math.max(1, withShot), hitRate: hits / Math.max(1, shots), withShot, shots };
+  }
+
+  it('first shot comes at the reaction ticks and hit rate is strictly ordered Easy < Normal < Hard', () => {
+    const easy = engagements('easy');
+    const normal = engagements('normal');
+    const hard = engagements('hard');
+    for (const e of [easy, normal, hard]) {
+      expect(e.withShot).toBe(100);
+      expect(e.shots).toBeGreaterThan(0);
+    }
+    expect(easy.meanFirst).toBe(DIFFICULTY_TICKS.easy.reactionTicks);
+    expect(normal.meanFirst).toBe(DIFFICULTY_TICKS.normal.reactionTicks);
+    expect(hard.meanFirst).toBe(DIFFICULTY_TICKS.hard.reactionTicks);
+    expect(easy.meanFirst).toBeGreaterThan(normal.meanFirst);
+    expect(normal.meanFirst).toBeGreaterThan(hard.meanFirst);
+    expect(easy.hitRate).toBeLessThan(normal.hitRate);
+    expect(normal.hitRate).toBeLessThan(hard.hitRate);
+  }, 30000);
 });

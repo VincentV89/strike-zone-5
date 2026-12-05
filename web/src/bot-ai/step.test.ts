@@ -3,17 +3,15 @@
 // threw is inert, a re-entrant call is rejected), the dead path, the call caps and hostile contexts.
 
 import { describe, expect, it } from 'vitest';
-import { EventLog, InvariantError, isSimEvent } from '../sim-core/index';
+import { EventLog, InvariantError, createRng, isSimEvent } from '../sim-core/index';
 import { BOT_LIMITS } from './bot-config';
 import { botView, debugCounters } from './bot-instance';
-import { stepBot as stepBotBarrel } from './index';
-import { EventLog, createRng } from '../sim-core/index';
 import type { Aabb, SimEvent, Vec3 } from '../sim-core/index';
 import { COLLISION_CONFIG, createCollisionWorld } from '../world-collision/index';
 import type { CollisionWorld } from '../world-collision/index';
 import { NAV_CONFIG, buildNavGraph } from '../navigation/index';
 import type { NavGraph } from '../navigation/index';
-import { createBot, stepBot } from './index';
+import { createBot, drainShots, stepBot, stepBot as stepBotBarrel } from './index';
 import type { BotContext, BotInstance, BotMode, BotView, DifficultyId, NoiseEvent } from './index';
 import { brain } from './bot-instance';
 import type { MutableBot } from './bot-instance';
@@ -323,14 +321,15 @@ describe('the dead path (BR-BA-22, BR-BA-56, SDD-BA-12, T-BA-14, T-BA-166)', () 
 });
 
 describe('call caps and budgets (BR-BA-71, SDD-BA-13, T-BA-108, T-BA-156)', () => {
-  it('no bot exceeds 4 rays, 3 path queries or 1 hidden-node search in one tick over a long mixed run', () => {
+  it('no bot exceeds 4 rays, 3 path queries, 1 hidden-node search or 2 flank searches in one tick over a long mixed run', () => {
     const r = makeRig();
     const bots = [] as BotInstance[];
     const ids: Array<[DifficultyId, number]> = [['easy', 1], ['normal', 2], ['hard', 3], ['normal', 4], ['hard', 5], ['easy', 6]];
     ids.forEach(([d, seed], i) => bots.push(spawn('b' + i, -24 + i * 2, (i % 3) * 3, d, seed)));
     let worstRays = 0;
     let worstPaths = 0;
-    let worstSearch = 0;
+    let worstHidden = 0;
+    let worstFlank = 0;
     for (let t = 0; t < 2400; t++) {
       const a = (t / 300) * 2;
       r.player.pos = v(18 * Math.cos(a), 0, 18 * Math.sin(a));
@@ -342,13 +341,16 @@ describe('call caps and budgets (BR-BA-71, SDD-BA-13, T-BA-108, T-BA-156)', () =
         const after = debugCounters(bot);
         worstRays = Math.max(worstRays, after.rayCount - before.rayCount);
         worstPaths = Math.max(worstPaths, after.pathQueries - before.pathQueries);
-        worstSearch = Math.max(worstSearch, after.searchCount - before.searchCount);
+        worstHidden = Math.max(worstHidden, after.hiddenSearches - before.hiddenSearches);
+        worstFlank = Math.max(worstFlank, after.flankSearches - before.flankSearches);
       }
       r.tick = t + 1;
     }
     expect(worstRays).toBeLessThanOrEqual(4);
     expect(worstPaths).toBeLessThanOrEqual(3);
-    expect(worstSearch).toBeLessThanOrEqual(1);
+    // BR-BA-71 as written: one hidden-node search and two flank searches per call.
+    expect(worstHidden).toBeLessThanOrEqual(1);
+    expect(worstFlank).toBeLessThanOrEqual(2);
     expect(logged(r, 'ShotFired').length).toBeGreaterThan(10);
     for (const e of r.log.all) expect(isSimEvent(e)).toBe(true);
     for (const bot of bots) expect(debugCounters(bot).gateRejects).toBe(0);
@@ -416,4 +418,239 @@ describe('hostile context values (SD-BA-14, T-BA-92, T-BA-160)', () => {
     expect(Object.isFrozen(e.dir)).toBe(true);
     expect(e.origin.y).toBeCloseTo(1.65, 9);
   });
+});
+
+// T-BAN-1 and T-BAD-7 (hang guard, not a budget): the ray corpus of security-design appendix A.2 on
+// F-RING. One bot per run, 3 difficulties x 40 seeds x 1,800 ticks = 216,000 calls. The player is
+// moved every 120 ticks, the bot takes 8 damage every 200 ticks, perceive every 10 ticks, replan
+// every 40 ticks. The per-test timeout is the hang guard (about 20 times the measured 0.9 s).
+describe('ray and search budget corpus (BR-BA-71, T-BAN-1, T-BAD-7)', () => {
+  it('no call exceeds 4 rays, 1 hidden-node search or 2 flank searches; the 4-ray bound is reached', () => {
+    let calls = 0;
+    let worstRays = 0;
+    let worstHidden = 0;
+    let worstFlank = 0;
+    let atCap = 0;
+    let worstSearches = 0;
+    let withHidden = 0;
+    let withFlank = 0;
+    let plans = 0;
+    let shots = 0;
+    for (const difficulty of ['easy', 'normal', 'hard'] as const) {
+      for (let seed = 1; seed <= 40; seed++) {
+        const r = makeRig();
+        r.player.pos = v(24, 0, 0);
+        const bot = createBot({ id: 'bot-01', spawn: { pos: v(8, 0, 0), facing: v(1, 0, 0) }, difficulty, rng: createRng(seed) });
+        const prng = createRng(seed * 7 + 1);
+        for (let t = 0; t < 1800; t++) {
+          r.tick = t;
+          if (t % 120 === 0) r.player.pos = v(8 + prng.nextInt(16), 0, prng.nextInt(9) - 4);
+          if (t % 200 === 150 && mb(bot).alive) bot.applyDamage(8, 0);
+          const before = debugCounters(bot);
+          stepBot(bot, ctxOf(r), mode(t % 10 === 0, t % 40 === 0));
+          const after = debugCounters(bot);
+          calls += 1;
+          const rays = after.rayCount - before.rayCount;
+          worstRays = Math.max(worstRays, rays);
+          if (rays === 4) atCap += 1;
+          worstHidden = Math.max(worstHidden, after.hiddenSearches - before.hiddenSearches);
+          worstFlank = Math.max(worstFlank, after.flankSearches - before.flankSearches);
+          const hiddenNow = after.hiddenSearches - before.hiddenSearches;
+          const flankNow = after.flankSearches - before.flankSearches;
+          worstSearches = Math.max(worstSearches, hiddenNow + flankNow);
+          if (hiddenNow > 0) withHidden += 1;
+          if (flankNow > 0) withFlank += 1;
+          plans += after.planCount - before.planCount;
+          shots += drainShots(bot).length;
+        }
+        expect(debugCounters(bot).gateRejects).toBe(0);
+      }
+    }
+    expect(calls).toBe(216000);
+    expect(worstRays).toBeLessThanOrEqual(4);
+    expect(worstHidden).toBeLessThanOrEqual(1);
+    expect(worstFlank).toBeLessThanOrEqual(2);
+    // T-BAN-10: the combined bound is 3 and both counters were exercised (measured 425 and 169 calls).
+    expect(worstSearches).toBeLessThanOrEqual(3);
+    expect(withHidden).toBeGreaterThanOrEqual(100);
+    expect(withFlank).toBeGreaterThanOrEqual(50);
+    // Both sides of the limit were evaluated: the cap was reached, and the bots planned and shot.
+    expect(atCap).toBeGreaterThanOrEqual(1000);
+    expect(plans).toBeGreaterThanOrEqual(20);
+    expect(shots).toBeGreaterThan(0);
+  }, 20000);
+});
+
+// T-BAD-2: the fault matrix of security-design section 10. A Hard bot on F-RING at (8,0,0) facing
+// +x, the player at (24,0,0) in plain view, perceive and replan every call. Each row asserts that
+// the fault was reached at the stated tick, then what the bot, its outbox and the log look like.
+// What a caller does after a fault is not the product behaviour: round-engine propagates and the
+// round ends (security-design section 5); a sibling that keeps stepping is only the unit's own
+// behaviour.
+describe('fault matrix of stepBot (T-BAD-2, F-BAD-5)', () => {
+  type Fault = 'emit-state' | 'emit-shot' | 'shot-id';
+
+  function faulty(fault: Fault): { r: Rig; b: BotInstance; sibling: BotInstance; attempts: { n: number }; run: (t: number) => boolean } {
+    const r = makeRig();
+    r.player.pos = v(24, 0, 0);
+    const b = spawn('bot-01', 8, 0, 'hard', 3);
+    const sibling = spawn('bot-02', 8, 6, 'hard', 4);
+    const attempts = { n: 0 };
+    const real = new EventLog({ retainAll: true });
+    r.log = real;
+    const original = real.emit.bind(real);
+    const log: EventLog = real;
+    const emitting = {
+      emit: (e: SimEvent): void => {
+        const hit = (fault === 'emit-state' && e.type === 'BotStateChanged' && e.botId === 'bot-01') ||
+          (fault === 'emit-shot' && e.type === 'ShotFired' && e.shooterId === 'bot-01');
+        if (hit) {
+          attempts.n += 1;
+          throw new Error('emit fault');
+        }
+        original(e);
+      },
+    };
+    Object.assign(log, emitting);
+    const ids = { n: 0 };
+    const nextShotId = (): number => {
+      if (fault === 'shot-id') {
+        attempts.n += 1;
+        throw new Error('id fault');
+      }
+      return ids.n++;
+    };
+    const run = (t: number): boolean => {
+      r.tick = t;
+      const ctx: BotContext = { world: r.world, nav: r.nav, player: r.player, noises: [], tick: t, log, nextShotId };
+      let threw = false;
+      try {
+        stepBot(b, ctx, mode(true, true));
+      } catch {
+        threw = true;
+      }
+      // The sibling has its own healthy id provider: only bot-01's port is faulty.
+      stepBot(sibling, { ...ctx, nextShotId: () => 1000 + t }, mode(true, true));
+      return threw;
+    };
+    return { r, b, sibling, attempts, run };
+  }
+
+  function until(f: ReturnType<typeof faulty>): number {
+    for (let t = 0; t < 120; t++) if (f.run(t)) return t;
+    return -1;
+  }
+
+  it('F1 emit throws on the first BotStateChanged: tick 0, inert, outbox empty, magazine full', () => {
+    const f = faulty('emit-state');
+    expect(until(f)).toBe(0);
+    expect(f.attempts.n).toBe(1);
+    expect(mb(f.b).stepping).toBe(true);
+    expect(drainShots(f.b).length).toBe(0);
+    expect(mb(f.b).weapon.magazine).toBe(30);
+    expect(f.r.log.all.filter((e) => e.type === 'BotStateChanged' && e.botId === 'bot-01').length).toBe(0);
+    const rejects = debugCounters(f.b).gateRejects;
+    expect(f.run(1)).toBe(false);
+    expect(debugCounters(f.b).gateRejects).toBe(rejects + 1);
+    expect(mb(f.sibling).stepping).toBe(false);
+    expect(mb(f.sibling).state).toBe('Engage');
+  });
+
+  it('F2 emit throws on ShotFired: tick 15, the shot is in the outbox with no event, the magazine is 29', () => {
+    const f = faulty('emit-shot');
+    expect(until(f)).toBe(15);
+    expect(f.attempts.n).toBe(1);
+    expect(mb(f.b).stepping).toBe(true);
+    expect(drainShots(f.b).length).toBe(1);
+    expect(mb(f.b).weapon.magazine).toBe(29);
+    // The state change of tick 0 was kept; no ShotFired of bot-01 was logged (outbox 1, event 0).
+    expect(f.r.log.all.filter((e) => e.type === 'BotStateChanged' && e.botId === 'bot-01').length).toBe(1);
+    expect(f.r.log.all.filter((e) => e.type === 'ShotFired' && e.shooterId === 'bot-01').length).toBe(0);
+    expect(f.run(16)).toBe(false);
+    expect(mb(f.sibling).stepping).toBe(false);
+  });
+
+  it('F3 nextShotId throws: tick 15, the weapon is atomic (magazine 30, no shot), the bot is inert', () => {
+    const f = faulty('shot-id');
+    expect(until(f)).toBe(15);
+    expect(f.attempts.n).toBe(1);
+    expect(mb(f.b).stepping).toBe(true);
+    expect(drainShots(f.b).length).toBe(0);
+    expect(mb(f.b).weapon.magazine).toBe(30);
+    expect(f.r.log.all.filter((e) => e.type === 'BotStateChanged' && e.botId === 'bot-01').length).toBe(1);
+  });
+
+  it('F4 a re-entrant stepBot from emit is rejected and the run matches the unfaulted baseline', () => {
+    const baseline = (): { events: number; shots: number } => {
+      const r = makeRig();
+      r.player.pos = v(24, 0, 0);
+      const b = spawn('bot-01', 8, 0, 'hard', 3);
+      let shots = 0;
+      for (let t = 0; t < 120; t++) {
+        r.tick = t;
+        stepBot(b, ctxOf(r), mode(true, true));
+        shots += drainShots(b).length;
+      }
+      return { events: r.log.all.length, shots };
+    };
+    const base = baseline();
+    const r = makeRig();
+    r.player.pos = v(24, 0, 0);
+    const b = spawn('bot-01', 8, 0, 'hard', 3);
+    const inside = new EventLog({ retainAll: true });
+    const original = inside.emit.bind(inside);
+    let reentered = 0;
+    inside.emit = (e): void => {
+      reentered += 1;
+      stepBot(b, { ...ctxOf(r), log: inside, tick: r.tick }, mode(true, true));
+      original(e);
+    };
+    let shots = 0;
+    for (let t = 0; t < 120; t++) {
+      r.tick = t;
+      stepBot(b, { ...ctxOf(r), log: inside }, mode(true, true));
+      shots += drainShots(b).length;
+    }
+    expect(reentered).toBeGreaterThan(0);
+    expect(debugCounters(b).gateRejects).toBe(reentered);
+    expect(mb(b).stepping).toBe(false);
+    expect(inside.all.length).toBe(base.events);
+    expect(shots).toBe(base.shots);
+    expect(base.shots).toBeGreaterThan(0);
+  });
+});
+
+// T-BAN-13: a bot that lost the player is back in Patrol within 6,000 ticks in every run. The 6,000
+// bound is a judgement value that covers the sum of the state caps (security-requirements 6).
+describe('liveness after the player is lost (T-BAN-13)', () => {
+  it('102 runs over 3 difficulties: the player vanishes at 200 to 500 ticks and every bot returns to Patrol', () => {
+    let runs = 0;
+    let engagedAtVanish = 0;
+    let worst = 0;
+    for (const difficulty of ['easy', 'normal', 'hard'] as const) {
+      for (let i = 0; i < 34; i++) {
+        const r = makeRig();
+        r.player.pos = v(-8, 0, 0);
+        const b = spawn('b', -16, 0, difficulty, 50 + i);
+        const vanishAt = 200 + (i * 9) % 301;
+        let back = -1;
+        for (let t = 0; t < vanishAt + 6000 && back < 0; t++) {
+          if (t === vanishAt) {
+            if (mb(b).state !== 'Patrol') engagedAtVanish += 1;
+            r.player.pos = v(i % 2 === 0 ? 58 : -58, 0, 58);
+          }
+          r.tick = t;
+          stepBot(b, ctxOf(r), mode(t % 6 === 0, t % 30 === 0));
+          if (t > vanishAt && mb(b).state === 'Patrol') back = t - vanishAt;
+        }
+        runs += 1;
+        expect(back, difficulty + ' run ' + i).toBeGreaterThanOrEqual(0);
+        worst = Math.max(worst, back);
+      }
+    }
+    expect(runs).toBe(102);
+    // The premise held: in most runs the bot was in a combat or search state when the player vanished.
+    expect(engagedAtVanish).toBeGreaterThanOrEqual(80);
+    expect(worst).toBeLessThanOrEqual(6000);
+  }, 30000);
 });
