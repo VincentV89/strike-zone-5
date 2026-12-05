@@ -1,7 +1,7 @@
 // Public surface of the assets unit (ST-PA-12; domain-entities-procedural-assets section 4;
 // SEC-PA-11).
 //
-// The barrel exports exactly 10 value names and 13 type names. A new export is a contract change,
+// The barrel exports exactly 10 value names and 15 type names. A new export is a contract change,
 // so these lists change in the same review. Every other first-party file may import the unit only
 // through its index file by relative path, and may import the browser shim only by its own file
 // path. The outside scan counts the files it evaluated. Until a consumer exists, the consumer-side
@@ -42,6 +42,8 @@ const TYPE_NAMES: readonly string[] = [
   'Waveform',
   'AssetLabel',
   'AssetInventoryRow',
+  'AudioProblem',
+  'ProgressLabel',
 ];
 
 interface Finding {
@@ -98,9 +100,9 @@ function scan(text: string, file: string): Finding[] {
 const imp = (names: string, ...specifier: string[]): string => j('import { ', names, ' } fr', 'om ', "'", specifier.join(''), "';");
 
 describe('ST-PA-12: the barrel', () => {
-  it('exports exactly the 10 value names and 13 type names in its source', () => {
+  it('exports exactly the 10 value names and 15 type names in its source', () => {
     expect(VALUE_NAMES.length).toBe(10);
-    expect(TYPE_NAMES.length).toBe(13);
+    expect(TYPE_NAMES.length).toBe(15);
     const root = ts.sys.getCurrentDirectory().replaceAll('\\', '/');
     expect(ts.sys.fileExists(root + '/config/coverage-scope.json'), 'run vitest from the repository root').toBe(true);
     const path = root + '/web/src/' + UNIT + '/index.ts';

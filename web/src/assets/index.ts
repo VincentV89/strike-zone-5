@@ -11,9 +11,9 @@ export type { AssetLoaderOptions, LoadedAssets, ProgressFn, SurfacePort, Texture
 export { ASSET_CONFIG, ASSET_RNG_SEED } from './asset-config';
 export type { AssetRng } from './asset-config';
 export { AssetConfigError, AssetLoadError, isAssetLabel } from './asset-errors';
-export type { AssetLabel } from './asset-errors';
+export type { AssetLabel, ProgressLabel } from './asset-errors';
 export type { MaterialBatch } from './geometry';
 export { AUDIO_RECIPES, SOUND_IDS, validateAudioRecipes } from './audio-recipes';
-export type { AudioLayer, AudioRecipe, SoundId, Waveform } from './audio-recipes';
+export type { AudioLayer, AudioProblem, AudioRecipe, SoundId, Waveform } from './audio-recipes';
 export { ASSET_INVENTORY } from './asset-inventory';
 export type { AssetInventoryRow } from './asset-inventory';

@@ -1,6 +1,6 @@
 // The barrel and module load (T-PA-118; ST-PA-12 runtime half; SEC-PA-09, SEC-PA-11).
 //
-// The type-level half of the surface (13 type names) is checked by public-surface.test.ts with the
+// The type-level half of the surface (15 type names) is checked by public-surface.test.ts with the
 // compiler API. This file checks the 10 runtime names and that importing the unit has no effect on
 // the global object.
 

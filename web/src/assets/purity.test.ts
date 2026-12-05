@@ -945,6 +945,10 @@ describe('T-PA-130: every rule flags its failing sample and passes its good samp
     flagged(scanPortCalls('async function f() { await takeMapSnapshot(map); }', 'asset-loader.ts'), 1);
     flagged(scanPortCalls('function f() { const x = step("map", () => 1); this.surfaces.create(1, p); }', 'asset-loader.ts'), 1);
     passing(scanPortCalls('async function f(onProgress) { onProgress(0, 1, "start"); }', 'geometry.ts'));
+    // T-PAD-5: the audio step returns the problem list to `step`, which is the runner allowed to read values.
+    passing(scanPortCalls('async function f() { const audioProblems = await step("audio-recipes", () => checkAudioTable()); }', 'asset-loader.ts'));
+    flagged(scanPortCalls('async function f() { const audioProblems = checkAudioTable(); }', 'asset-loader.ts'), 1);
+    flagged(scanPortCalls('function f() { callback("progress-callback", () => { const r = checkAudioTable(); }); }', 'asset-loader.ts'), 1);
   });
 
   it('ST-PA-15 assignments to this members', () => {

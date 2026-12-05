@@ -11,15 +11,17 @@
 //  - the result is built once, after the last port call, so a failed load has no partial value.
 // The loader makes no network request, reads no file, logs nothing and has no timer. A surface port
 // or yieldToHost that never settles keeps load pending; the deadline belongs to game-runtime.
+// The audio recipe table is a Should-have seam: a table that fails its validator never rejects the
+// load. The problem codes go to `audioProblems` and `audio` is then an empty list (D-PAD-1).
 
 import type { MapDefinition, MapId, MaterialId } from '../maps/index';
 import type { QualityProfile } from '../quality-profile/index';
 import { ASSET_CONFIG, at, textureEdgeFor } from './asset-config';
 import type { AssetRng, QualityId } from './asset-config';
 import { AssetLoadError, fail } from './asset-errors';
-import type { AssetLabel } from './asset-errors';
+import type { AssetLabel, ProgressLabel, TextureLabel } from './asset-errors';
 import { AUDIO_RECIPES, validateAudioRecipes } from './audio-recipes';
-import type { AudioRecipe } from './audio-recipes';
+import type { AudioProblem, AudioRecipe } from './audio-recipes';
 import { batchesFromSnapshot, takeMapSnapshot } from './geometry';
 import type { MaterialBatch } from './geometry';
 import { generateTexturePixels } from './texture-pixels';
@@ -29,7 +31,7 @@ export interface SurfacePort<S> {
   create(edge: number, rgba: Uint8ClampedArray): S | Promise<S>;
 }
 
-export type ProgressFn = (done: number, total: number, label: string) => void;
+export type ProgressFn = (done: number, total: number, label: ProgressLabel) => void;
 
 export interface AssetLoaderOptions<S> {
   readonly quality: QualityProfile;
@@ -52,8 +54,17 @@ export interface LoadedAssets<S> {
   readonly textures: readonly TextureAsset<S>[];
   /** One per entry of def.materials. The typed arrays are read-only by obligation (OB-PA-1). */
   readonly geometry: readonly MaterialBatch[];
+  /**
+   * The real recipe table when `audioProblems` is empty, else an empty frozen list, so the audio
+   * engine can never be handed a table the validator refused (D-PAD-1).
+   */
   readonly audio: readonly AudioRecipe[];
+  /** Problem codes of the audio recipe table. Frozen. A non-empty list never rejects the load. */
+  readonly audioProblems: readonly AudioProblem[];
 }
+
+/** What `audio` holds when the recipe table fails its validator. */
+const NO_AUDIO: readonly AudioRecipe[] = Object.freeze([]);
 
 interface Ports<S> {
   readonly rng: AssetRng;
@@ -126,8 +137,13 @@ function readOptions<S>(opts: AssetLoaderOptions<S>): Ports<S> {
   return { rng, surfaces, yieldHost: yieldFn ?? defaultYield };
 }
 
-function checkAudioTable(): void {
-  if (validateAudioRecipes(AUDIO_RECIPES).length > 0) fail('load: the audio recipe table is invalid');
+/**
+ * Validates the shipped recipe table and returns the frozen problem list. It never rejects the load:
+ * the audio table belongs to a Should-have story and must not block the Must-have loading path
+ * (D-PAD-1, D-PAD-2).
+ */
+function checkAudioTable(): readonly AudioProblem[] {
+  return Object.freeze(validateAudioRecipes(AUDIO_RECIPES));
 }
 
 export class AssetLoader<S> {
@@ -169,7 +185,7 @@ export class AssetLoader<S> {
     const textures: TextureAsset<S>[] = [];
     for (let i = 0; i < snapshot.materials.length; i += 1) {
       const id = at(snapshot.materials, i);
-      const label: AssetLabel = `texture:${id}`;
+      const label: TextureLabel = `texture:${id}`;
       const pixels = await step(label, () => generateTexturePixels(id, edge, this.rng));
       const surface = await step(label, async () => {
         const created = await this.surfaces.create(edge, pixels);
@@ -184,7 +200,7 @@ export class AssetLoader<S> {
       });
       await step(label, () => yieldHost());
     }
-    await step('audio-recipes', () => checkAudioTable());
+    const audioProblems = await step('audio-recipes', () => checkAudioTable());
     callback('progress-callback', () => {
       onProgress(total, total, 'audio-recipes');
     });
@@ -194,7 +210,8 @@ export class AssetLoader<S> {
       textureEdge: edge,
       textures: Object.freeze(textures),
       geometry: batches,
-      audio: AUDIO_RECIPES,
+      audio: audioProblems.length === 0 ? AUDIO_RECIPES : NO_AUDIO,
+      audioProblems,
     });
   }
 }

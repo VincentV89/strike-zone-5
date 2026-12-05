@@ -12,8 +12,9 @@ import type { MapDefinition } from '../maps/index';
 import { QUALITY_PROFILES } from '../quality-profile/index';
 import type { AssetRng } from './asset-config';
 import { AssetConfigError, AssetLoadError } from './asset-errors';
+import type { ProgressLabel } from './asset-errors';
 import { AssetLoader } from './asset-loader';
-import type { AssetLoaderOptions, LoadedAssets, SurfacePort } from './asset-loader';
+import type { AssetLoaderOptions, LoadedAssets, ProgressFn, SurfacePort } from './asset-loader';
 import { AUDIO_RECIPES } from './audio-recipes';
 
 // ---- stubs ----
@@ -287,7 +288,7 @@ describe('T-PA-04 and T-PA-05: the result', () => {
     const { loader } = plain();
     const map = MAP3();
     const result = await loader.load(map, () => undefined);
-    expect(Object.keys(result).sort()).toEqual(['audio', 'geometry', 'mapId', 'qualityId', 'textureEdge', 'textures']);
+    expect(Object.keys(result).sort()).toEqual(['audio', 'audioProblems', 'geometry', 'mapId', 'qualityId', 'textureEdge', 'textures']);
     expect(result.mapId).toBe('desert-compound');
     expect(result.qualityId).toBe('medium');
     expect(result.textureEdge).toBe(256);
@@ -304,6 +305,9 @@ describe('T-PA-04 and T-PA-05: the result', () => {
     }
     expect(result.audio).toBe(AUDIO_RECIPES);
     expect(result.audio.length).toBe(11);
+    // T-PAD-1, success branch: the shipped table passes its validator, so there is no problem.
+    expect(result.audioProblems).toEqual([]);
+    expect(Object.isFrozen(result.audioProblems)).toBe(true);
   });
 
   it('freezes the containers and leaves the typed arrays unfrozen', async () => {
@@ -464,6 +468,106 @@ describe('T-PA-10 and T-PA-11: yieldToHost', () => {
   it('the default is an already resolved promise', async () => {
     const { loader } = plain();
     await expect(loader.load(MAP3(), () => undefined)).resolves.toBeDefined();
+  });
+});
+
+// ---- yield faults, re-entrancy, no-cancel and the progress type (T-PAD-2, 3, 4, 6) ----
+
+describe('T-PAD-2: yield faults, each after proof that the faulted yield was reached', () => {
+  it('maps the faulted yield to its label and lets non-promise results through', async () => {
+    const rows: readonly (readonly [string, number, () => unknown, string | null])[] = [
+      ['sync throw on the first yield', 1, () => { throw new Error('first'); }, 'geometry'],
+      ['rejection on the third yield', 3, () => Promise.reject(new Error('third')), 'texture:adobe-wall'],
+      ['undefined result on the second yield', 2, () => undefined, null],
+      ['rejecting thenable on the first yield', 1, () => ({ then: (_ok: unknown, no: (e: unknown) => void): void => no(new Error('thenable')) }), 'geometry'],
+    ];
+    let sites = 0;
+    for (const [name, at, fault, label] of rows) {
+      let calls = 0;
+      const { loader } = setup(QUALITY_PROFILES.low, {
+        yieldToHost: (() => {
+          calls += 1;
+          return calls === at ? fault() : Promise.resolve();
+        }) as never,
+      });
+      if (label === null) {
+        await expect(loader.load(MAP3(), () => undefined), name).resolves.toBeDefined();
+      } else {
+        const error = await rejection(loader.load(MAP3(), () => undefined));
+        expect(error.assetLabel, name).toBe(label);
+      }
+      expect(calls, name + ': the faulted yield was reached').toBeGreaterThanOrEqual(at);
+      sites += 1;
+    }
+    expect(sites).toBe(4);
+  });
+});
+
+describe('T-PAD-3: a load started inside onProgress', () => {
+  it('completes and equals a solo load in texture count, geometry and pixels', async () => {
+    const inner = setup(QUALITY_PROFILES.low, {});
+    const solo = setup(QUALITY_PROFILES.low, {});
+    const started: Promise<LoadedAssets<string>>[] = [];
+    let calls = 0;
+    const outer = await inner.loader.load(MAP3(), () => {
+      calls += 1;
+      if (calls === 2) started.push(inner.loader.load(MAP3(), () => undefined));
+    });
+    expect(started.length, 'the nested load was started').toBe(1);
+    const nestedResult = await Promise.all(started).then((all) => all[0] as LoadedAssets<string>);
+    const soloResult = await solo.loader.load(MAP3(), () => undefined);
+    for (const result of [outer, nestedResult]) {
+      expect(result.textures.length).toBe(soloResult.textures.length);
+      expect(result.geometry.length).toBe(soloResult.geometry.length);
+      for (let i = 0; i < result.geometry.length; i += 1) {
+        expect(result.geometry[i]?.positions).toEqual(soloResult.geometry[i]?.positions);
+        expect(result.geometry[i]?.indices).toEqual(soloResult.geometry[i]?.indices);
+      }
+    }
+    const hashes = inner.surfaceLog.created.map((c) => c.hashAtCreate);
+    expect(hashes.length).toBe(6);
+    expect(new Set(hashes).size).toBe(3);
+  });
+});
+
+describe('T-PAD-4: there is no cancel, so a host that gave up still gets progress (OB-DSN-PA-1)', () => {
+  it('progress calls continue after another promise settled first, and the load still resolves', async () => {
+    const gates: Deferred<string>[] = [];
+    let creates = 0;
+    const surfaces: SurfacePort<string> = {
+      create: () => {
+        creates += 1;
+        if (creates < 3) return 'quick';
+        const gate = deferred<string>();
+        gates.push(gate);
+        return gate.promise;
+      },
+    };
+    const progress: Progress = { calls: [] };
+    const loader = new AssetLoader<string>({ quality: QUALITY_PROFILES.low, rng: makeRng(1, null), surfaces });
+    const run = loader.load(MAP3(), recorder(progress));
+    await flush();
+    expect(creates, 'the stall on the third texture was reached').toBe(3);
+    expect(gates.length).toBe(1);
+    const winner = await Promise.race([run.then(() => 'load'), Promise.resolve('gave up')]);
+    expect(winner).toBe('gave up');
+    const callsWhenGivenUp = progress.calls.length;
+    expect(callsWhenGivenUp).toBe(4);
+    gates[0]?.resolve('late');
+    const result = await run;
+    expect(progress.calls.length).toBeGreaterThan(callsWhenGivenUp);
+    expect(progress.calls.length).toBe(6);
+    expect(result.textures.map((t) => t.surface)).toEqual(['quick', 'quick', 'late']);
+  });
+});
+
+describe('T-PAD-6: the progress callback type', () => {
+  it('accepts a callback typed with string and one typed with ProgressLabel (checked by tsc)', async () => {
+    const wide: (done: number, total: number, label: string) => void = () => undefined;
+    const narrow: (done: number, total: number, label: ProgressLabel) => void = () => undefined;
+    const fns: readonly ProgressFn[] = [wide, narrow];
+    for (const fn of fns) await expect(plain().loader.load(MAP3(), fn)).resolves.toBeDefined();
+    expect(fns.length).toBe(2);
   });
 });
 

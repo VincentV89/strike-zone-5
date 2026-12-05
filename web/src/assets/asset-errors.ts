@@ -8,13 +8,17 @@
 
 import type { MaterialId } from '../maps/index';
 
-export type AssetLabel =
-  | 'map'
-  | 'materials'
-  | 'geometry'
-  | 'audio-recipes'
-  | 'progress-callback'
-  | `texture:${MaterialId}`;
+/** The label of one texture step. Shared by AssetLabel (failures) and ProgressLabel (progress). */
+export type TextureLabel = `texture:${MaterialId}`;
+
+export type AssetLabel = 'map' | 'materials' | 'geometry' | 'audio-recipes' | 'progress-callback' | TextureLabel;
+
+/**
+ * The third argument of a progress call (D-PAD-3, RW-PA-2): 'start', 'geometry', one texture label
+ * per material, then 'audio-recipes' (18 values at 15 materials). The type is compile-time only;
+ * a host that switches on it needs a default branch (AM-DSN-PA-4).
+ */
+export type ProgressLabel = 'start' | 'geometry' | 'audio-recipes' | TextureLabel;
 
 /** The 20 labels: five fixed ones, then one per material id in MATERIAL_IDS order. */
 export const ASSET_LABELS: readonly AssetLabel[] = Object.freeze([
