@@ -24,6 +24,7 @@ import { stepMotion } from './motion';
 import { PLAYER_CONFIG } from './player-config';
 import { createPlayer } from './player-state';
 import type { MutablePlayer, PlayerState } from './player-state';
+import { playerView } from './player-view';
 import { footstepEvent, nextRecoil, stepPlayer, toWeaponEvent, weaponEvent } from './step-player';
 
 const box = (a: number, b: number, c: number, d: number, e: number, f: number): Aabb => ({
@@ -223,6 +224,36 @@ describe('inert calls (BR-PL-77, BR-PL-84; T-PL-44, T-PL-123)', () => {
     steppedFirst.p.applyDamage(1, 1);
     expect([steppedFirst.p.health, steppedFirst.p.alive]).toEqual([0, false]);
   });
+
+  // T-PLD-3 (finding F-PLD-4): the rule 'a dead player changes nothing' (BR-PL-84) also freezes the
+  // scope presentation. The view of a dead sniper keeps scoped true and fovDeg 20, so hud and
+  // renderer must read alive. This pins the behaviour; it does not defend consumers.
+  it('keeps the scope state in the view after death while alive is false (T-PLD-3, F-PLD-4)', () => {
+    const r = rig();
+    step(r, { selectSlot: 3, scopeHeld: true });
+    for (let t = 0; t < 50; t += 1) step(r, { scopeHeld: true });
+    const alive = playerView(r.p);
+    // Premise: the scope is open before death, otherwise the pin proves nothing.
+    expect(alive.scoped).toBe(true);
+    expect(alive.fovDeg).toBe(20);
+    const before = snap(r.p);
+    r.p.applyDamage(1000, 1000);
+    for (let t = 0; t < 5; t += 1) step(r, { scopeHeld: false, moveForward: 1, selectSlot: 1 });
+    const dead = playerView(r.p);
+    expect(dead.alive).toBe(false);
+    expect(dead.scoped).toBe(alive.scoped);
+    expect(dead.fovDeg).toBe(alive.fovDeg);
+    expect(dead.pos).toEqual(alive.pos);
+    expect(dead.capsuleHeight).toBe(alive.capsuleHeight);
+    expect(dead.weapons).toEqual(alive.weapons);
+    expect(dead.activeSlot).toBe(alive.activeSlot);
+    // Everything but the vitals equals the snapshot taken before the damage.
+    const after = snap(r.p) as Record<string, unknown>;
+    const was = before as Record<string, unknown>;
+    for (const key of ['pos', 'vel', 'yawDeg', 'pitchDeg', 'capsuleHeight', 'loadout', 'recoilDeg', 'strideM']) {
+      expect(after[key], key).toEqual(was[key]);
+    }
+  });
 });
 
 describe('the finite-state gates (SD-PL-2, SDD-PL-2; T-PL-102, T-PL-124, T-PL-125)', () => {
@@ -399,6 +430,41 @@ describe('atomicity (BR-PL-83, SD-PL-3; T-PL-42, T-PL-103)', () => {
     expect(snap(r.p)).toEqual(before);
     expect(r.log.all).toHaveLength(0);
     expect(step(r, FIRE).shots).toHaveLength(1);
+  });
+
+  // T-PLD-4 (matrix rows 4 and 15 of the fault containment matrix, NC-PLD-3): the two rows the
+  // table above does not reach. Row 4 is skipped by the table (a switch tick wants no shot); row
+  // 15 has no case. Each case first proves that the injected fault was in the path.
+  it('does not call nextShotId on a switch plus fire tick, so a throwing source is harmless (row 4)', () => {
+    const r = rig();
+    step(r, {});
+    let calls = 0;
+    const throwing = (): number => {
+      calls += 1;
+      throw new Error('ids');
+    };
+    // Premise: the same source does throw on an ordinary fire tick of the same rig.
+    const probe = rig();
+    step(probe, {});
+    expect(attempt(probe, FIRE, throwing)).toBeInstanceOf(Error);
+    expect(calls).toBe(1);
+    calls = 0;
+    const thrown = attempt(r, { ...FIRE, selectSlot: 2 }, throwing);
+    expect(thrown).toBeUndefined();
+    expect(calls).toBe(0);
+    expect(r.p.loadout.activeSlot).toBe(2);
+    expect(r.log.all.filter((e) => e.type === 'WeaponEvent' && e.kind === 'switch')).toHaveLength(1);
+  });
+
+  it('throws a raw TypeError for a frozen active weapon and changes nothing (row 15)', () => {
+    const r = rig();
+    step(r, {});
+    const before = snap(r.p);
+    Object.freeze(activeWeapon(r.p.loadout));
+    const thrown = attempt(r, { ...FIRE, moveForward: 1, lookDeltaX: 20 }, () => 0);
+    expect(thrown).toBeInstanceOf(TypeError);
+    expect(snap(r.p)).toEqual(before);
+    expect(r.log.all).toHaveLength(0);
   });
 
   it('shows that a pipeline that writes early would fail the same check (negative control)', () => {
