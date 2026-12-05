@@ -3,7 +3,15 @@
 // but examined nothing adds NOTHING_EVALUATED, so an empty or mis-shaped template cannot pass
 // (no-vacuous-pass, DP-3).
 
-import { type CheckContext, type RuleId, type TemplateChecker, type Violation, violation } from './check-types.js';
+import {
+  type CheckContext,
+  type RuleId,
+  type TemplateChecker,
+  type Violation,
+  provenanceOf,
+  violation,
+} from './check-types.js';
+import { seedGapKeyOf } from './policy.js';
 import {
   checkBucketPolicies,
   checkBuckets,
@@ -53,7 +61,13 @@ export const CHECKERS: readonly CheckerEntry[] = [
 ];
 
 export interface Evaluation {
+  /** Genuine violations. The `test` row fails on these and only on these. */
   readonly violations: readonly Violation[];
+  /**
+   * Violations that are soft only because a value they depend on is still a seed (DS-SI-06). They
+   * are reported, never dropped, and become `violations` once the matching PROVENANCE is observed.
+   */
+  readonly seedGaps: readonly Violation[];
   /** Inputs examined, per checker name. */
   readonly evaluated: Readonly<Record<string, number>>;
   readonly notes: readonly string[];
@@ -72,13 +86,27 @@ export function evaluateTemplate(template: unknown, ctx: CheckContext): Evaluati
       violations.push(violation(entry.rule, 'NOTHING_EVALUATED', '(template)', `checker ${entry.name} examined no input`));
     }
   }
-  const sorted = [...violations].sort(
-    (a, b) => a.rule.localeCompare(b.rule) || a.code.localeCompare(b.code) || a.logicalId.localeCompare(b.logicalId),
-  );
-  return { violations: sorted, evaluated, notes };
+  const provenance = provenanceOf(ctx);
+  const hard: Violation[] = [];
+  const soft: Violation[] = [];
+  for (const v of violations) {
+    // Soft needs all three: the checker judged it eligible, the code is in the closed map for that
+    // very key, and the value is still a seed. Anything else, including a code outside the map
+    // (RUNTIME_DEPRECATED, NOTHING_EVALUATED), stays a genuine violation.
+    const isSoft = v.seedGap !== undefined && seedGapKeyOf(v.code) === v.seedGap && provenance[v.seedGap] === 'seed';
+    (isSoft ? soft : hard).push(v);
+  }
+  const byRule = (a: Violation, b: Violation) =>
+    a.rule.localeCompare(b.rule) || a.code.localeCompare(b.code) || a.logicalId.localeCompare(b.logicalId);
+  return { violations: hard.sort(byRule), seedGaps: soft.sort(byRule), evaluated, notes };
 }
 
 /** One readable line per violation, for test failure output. */
 export function formatViolations(violations: readonly Violation[]): string {
   return violations.map((v) => `${v.rule} ${v.code} ${v.logicalId}: ${v.detail}`).join('\n');
+}
+
+/** One readable line per seed gap, with the key it waits on, for test output. */
+export function formatSeedGaps(gaps: readonly Violation[]): string {
+  return gaps.map((v) => `SEED-GAP[${v.seedGap ?? '?'}] ${v.rule} ${v.code} ${v.logicalId}: ${v.detail}`).join('\n');
 }

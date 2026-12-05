@@ -145,3 +145,60 @@ describe('source hygiene scan: each rule fires on a crafted source (DP-3)', () =
     expect(scanImports('lib/x.ts', "import { a } from 'aws-cdk-lib';")).toEqual([]);
   });
 });
+
+// NO_TEST_SKIP (SEC-SI-20, DS-SI-07, T-SDSI-14). The `test` row of verify is one `vitest run` with no
+// skip handling, so a skipped test exits 0 and reads as passed. This rule keeps every infra test
+// file free of skip, skipIf, runIf, todo, fails, only and the x-prefixed forms. It covers infra/
+// only; another unit's tests are that lane's rule.
+//
+// Every needle is joined from fragments at run time, so no tracked file holds one as a token and
+// the scan cannot match its own source.
+const REGISTRARS = ['it', 'test', 'describe'];
+const MODIFIERS = ['sk' + 'ip', 'sk' + 'ipIf', 'run' + 'If', 'to' + 'do', 'fa' + 'ils', 'on' + 'ly'];
+const PREFIXED = ['x' + 'it', 'x' + 'test', 'x' + 'describe'];
+const NO_TEST_SKIP: Rule = {
+  id: 'NO_TEST_SKIP',
+  pattern: new RegExp(`\\b(?:${REGISTRARS.join('|')})\\s*\\.\\s*(?:${MODIFIERS.join('|')})\\b|\\b(?:${PREFIXED.join('|')})\\s*\\(`),
+};
+
+const testFiles = ['lib', 'test'].flatMap((dir) => walk(join(INFRA_DIR, dir))).filter((file) => file.endsWith('.test.ts'));
+
+describe('NO_TEST_SKIP: no infra test is skipped, todo or focused (T-SDSI-14)', () => {
+  it('scans the real test files and finds none', () => {
+    const names = testFiles.map(rel);
+    // Count assertions: the scan evaluated the files it should, including this one and the CSP guard.
+    expect(names).toContain('test/source-hygiene.test.ts');
+    expect(names).toContain('test/csp-source-guard.test.ts');
+    expect(names).toContain('lib/site-asset-path.test.ts');
+    expect(names.length).toBeGreaterThanOrEqual(10);
+    const findings = testFiles.flatMap((file) => scanText(rel(file), readFileSync(file, 'utf8'), [NO_TEST_SKIP]));
+    expect(findings.map((f) => `${f.file}:${f.line} ${f.rule}`)).toEqual([]);
+  });
+
+  const crafted: [string, string][] = [
+    ['it with the skip modifier', 'it.' + 'sk' + 'ip("a", () => {});'],
+    ['it with a conditional skip', 'it.' + 'sk' + 'ipIf(cond)("a", () => {});'],
+    ['it with a conditional run', 'it.' + 'run' + 'If(cond)("a", () => {});'],
+    ['it with todo', 'it.' + 'to' + 'do("a");'],
+    ['it with fails', 'it.' + 'fa' + 'ils("a", () => {});'],
+    ['describe with only', 'describe.' + 'on' + 'ly("a", () => {});'],
+    ['test with skip', 'test.' + 'sk' + 'ip("a", () => {});'],
+    ['whitespace around the dot', 'it . ' + 'sk' + 'ip("a", () => {});'],
+    ['x-prefixed it', 'x' + 'it("a", () => {});'],
+    ['x-prefixed describe', 'x' + 'describe("a", () => {});'],
+  ];
+  it.each(crafted)('fires on %s', (_name, source) => {
+    expect(scanText('test/x.test.ts', source, [NO_TEST_SKIP]).map((f) => f.rule)).toEqual(['NO_TEST_SKIP']);
+  });
+
+  it('does not fire on a clean test, on identifiers that contain the words, or on a comment', () => {
+    const clean = [
+      'it("a", () => {});',
+      'describe("b", () => { it.each([1])("c", () => {}); });',
+      'const skipped = 1; const onlyOne = 2; const todoList = [];',
+      'expect(env.SZ_' + 'SKIP' + '_WEB_BUILD).toBe("1");',
+      '// it.' + 'sk' + 'ip is banned here\nconst a = 1;',
+    ];
+    for (const source of clean) expect(scanText('test/x.test.ts', source, [NO_TEST_SKIP])).toEqual([]);
+  });
+});

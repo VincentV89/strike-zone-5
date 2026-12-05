@@ -3,21 +3,24 @@
 // Template.hasResourceProperties are a second oracle (DP-4), so a bug mirrored in a checker and in
 // the stack cannot pass unseen.
 //
-// EXPECTED RED BEFORE MS-SITE-PINS (security-design 5.6, OI-SD-2). The seed list of partial
-// wildcard action sets is empty on purpose, so the first `npm test` after install fails the
-// "no violation" test below on IAM_PARTIAL_WILDCARD_UNLISTED, and possibly on HELPER_ID_UNEXPECTED
-// if the recalled logical-id prefixes are wrong. The failure message lists the exact sets for a
-// reviewer. A red `test` row before that step is not a regression and is never an excused merge.
+// SEED GAPS (security-design DS-SI-06, SEC-SI-21). Violations that exist only because a recalled
+// value is still a seed (IAM partial-wildcard sets, the helper count and id prefixes, the cache
+// policy id) are reported with SEED-STATE and do not fail this test while PROVENANCE says `seed`.
+// Genuine violations always fail, including RUNTIME_DEPRECATED: with the committed pin 2.170.0 the
+// helper runtimes are probably deprecated, so the first real run after install may be red on that
+// code until MS-SITE-PINS moves the pin. That red is a real defect, never an excused merge, and the
+// test is never skipped. A green result with seeds unobserved is "passed on seed data", not verified.
 
 import { App, Stack, Token } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { evaluateTemplate, formatViolations } from '../lib/evaluate.js';
+import { evaluateTemplate, formatSeedGaps, formatViolations } from '../lib/evaluate.js';
 import {
   EXPECTED_HELPER_FUNCTIONS,
   HELPER_MODE,
   INVALIDATION_PATHS,
   NO_PUBLISH_CONTEXT_KEY,
+  PROVENANCE,
   PRUNE_OLD_FILES,
   SITE_STACK_ID,
   cspString,
@@ -42,11 +45,40 @@ function resources(json: Json, type: string): Json[] {
 }
 
 describe('the template satisfies every shared checker', () => {
-  it('has no violation (expected red until MS-SITE-PINS fills the seeds)', () => {
+  it('has no genuine violation (T-SDSI-08)', () => {
     const result = evaluateTemplate(built.json, { mode: HELPER_MODE });
-    console.log(seedStateLine());
     for (const note of result.notes) console.log(note);
     expect(formatViolations(result.violations)).toBe('');
+    // Evaluated counts, so an empty template cannot pass.
+    for (const [name, count] of Object.entries(result.evaluated)) {
+      if (name !== 'template-parameters') expect(count, name).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it('prints every seed gap with the SEED-STATE line and does not fail on it (T-SDSI-09)', () => {
+    const result = evaluateTemplate(built.json, { mode: HELPER_MODE });
+    console.log(seedStateLine());
+    console.log(`seed gaps: ${result.seedGaps.length}`);
+    if (result.seedGaps.length > 0) console.log(formatSeedGaps(result.seedGaps));
+    // A gap can only exist while its key is a seed; nothing else may be soft.
+    for (const gap of result.seedGaps) {
+      expect(gap.seedGap).toBeDefined();
+      expect(PROVENANCE[gap.seedGap as keyof typeof PROVENANCE]).toBe('seed');
+    }
+  });
+
+  it('turns every seed gap into a genuine violation once all keys are observed (T-SDSI-10)', () => {
+    const seeded = evaluateTemplate(built.json, { mode: HELPER_MODE });
+    const observed = evaluateTemplate(built.json, {
+      mode: HELPER_MODE,
+      provenance: { helperCount: 'observed', helperPrefixes: 'observed', iamSets: 'observed', cacheId: 'observed' },
+    });
+    expect(observed.seedGaps).toEqual([]);
+    // Conservation: nothing disappears. The soft count before equals the increase in hard count.
+    expect(observed.violations.length - seeded.violations.length).toBe(seeded.seedGaps.length);
+    for (const gap of seeded.seedGaps) {
+      expect(observed.violations.map((v) => `${v.code} ${v.logicalId} ${v.detail}`)).toContain(`${gap.code} ${gap.logicalId} ${gap.detail}`);
+    }
   });
 
   it('evaluated something in every checker that guards this stack (it cannot pass empty)', () => {

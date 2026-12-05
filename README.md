@@ -44,7 +44,9 @@ Time limits can be overridden with `SZ_VERIFY_TIMEOUT_<ROW>_S` (10 to 3600 secon
 
 ## Test-only variables for the CDK build
 
-`SZ_SKIP_WEB_BUILD=1` and `SZ_SITE_ASSET_PATH=<dir>` let `verify` synthesize the stack without building the web app. They must be set together. The build hook refuses either one alone. The stack app also accepts the synth fixture folder only when the run carries the CDK context flag `-c sz-no-publish=true`, which `verify` (row `cdk-synth`) and a teardown pass and a deploy never does. So neither a single stale variable nor a stale pair can publish the fixture. A real `cdk deploy --all` sets neither variable and builds `web/dist` first.
+`SZ_SKIP_WEB_BUILD=1` and `SZ_SITE_ASSET_PATH=<dir>` let `verify` synthesize the stack without building the web app. They must be set together. The build hook refuses either one alone. The stack app also refuses the pair unless the run carries the CDK context flag `-c sz-no-publish=true`, which only `verify` (row `cdk-synth`) passes and a deploy never does. So neither a single stale variable nor a stale pair can publish the fixture. A real `cdk deploy --all` sets neither variable and builds `web/dist` first.
+
+Teardown is plain `npx --no-install cdk destroy --all` from `infra/`, with neither variable set. It runs the same build hook, so it needs a working web build. If that is not possible, delete the CloudFormation stack from the console or with `aws cloudformation delete-stack`.
 
 ## Adding a unit
 

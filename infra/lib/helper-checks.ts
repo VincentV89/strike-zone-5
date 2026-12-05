@@ -11,7 +11,14 @@ import {
   resourcesOf,
   violation,
 } from './check-types.js';
-import { MAX_EXCEPTION_DAYS, type RuntimeException } from './policy.js';
+import {
+  type SeedGapKey,
+  HARD_MAX_HELPER_FUNCTIONS,
+  MAX_EXCEPTION_DAYS,
+  SEED_GAP_SERVICES,
+  SEED_GAP_WILDCARD_RESOURCE_SERVICES,
+  type RuntimeException,
+} from './policy.js';
 import {
   actionSetKey,
   actionsOf,
@@ -30,6 +37,10 @@ export const checkHelperFunctions: TemplateChecker = (template, ctx) => {
   const { expectedHelpers, helperPrefixes } = effective(ctx);
   const functions = ofType(template, LAMBDA_FUNCTION);
   const violations: Violation[] = [];
+  // Eligible to be soft while the seed is unobserved only for a plausible count: at least one
+  // function and at most HARD_MAX_HELPER_FUNCTIONS. Zero is a separate failure in manageFunctionLogs
+  // and a larger count is a genuine defect, not a recalled-prefix problem (DS-SI-06).
+  const plausible = functions.length >= 1 && functions.length <= HARD_MAX_HELPER_FUNCTIONS;
   if (functions.length < expectedHelpers.min || functions.length > expectedHelpers.max) {
     violations.push(
       violation(
@@ -37,12 +48,15 @@ export const checkHelperFunctions: TemplateChecker = (template, ctx) => {
         'HELPER_COUNT_OUT_OF_RANGE',
         '(template)',
         `found ${functions.length} functions, expected ${expectedHelpers.min} to ${expectedHelpers.max} for mode ${ctx.mode}`,
+        plausible ? 'helperCount' : undefined,
       ),
     );
   }
   for (const fn of functions) {
     if (!helperPrefixes.some((prefix) => fn.logicalId.startsWith(prefix))) {
-      violations.push(violation('SEC-SI-07', 'HELPER_ID_UNEXPECTED', fn.logicalId, 'the logical id has no known helper prefix'));
+      violations.push(
+        violation('SEC-SI-07', 'HELPER_ID_UNEXPECTED', fn.logicalId, 'the logical id has no known helper prefix', plausible ? 'helperPrefixes' : undefined),
+      );
     }
   }
   return { evaluated: functions.length, violations };
@@ -192,11 +206,29 @@ function checkTrust(role: { logicalId: string; properties: Record<string, unknow
   return evaluated;
 }
 
+/** Service part of an action such as `s3:GetObject*`, lower-cased. Empty when there is no colon. */
+function serviceOf(action: string): string {
+  const colon = action.indexOf(':');
+  return colon < 0 ? '' : action.slice(0, colon).toLowerCase();
+}
+
+/**
+ * Whether an unlisted action set may be reported as a seed gap instead of a failure (DS-SI-06).
+ * Every action must be on an allowed service and none may be a full wildcard (`*` or `service:*`).
+ * Concrete actions of those services are fine: they are exact and narrow, and only the partial
+ * wildcard is what the unobserved list cannot yet vouch for. One action on another service, such as
+ * iam, sts or kms, keeps the whole statement hard.
+ */
+function eligibleForSeedGap(actions: readonly string[], services: readonly string[]): boolean {
+  if (actions.length === 0) return false;
+  return actions.every((a) => a !== '*' && !a.endsWith(':*') && services.includes(serviceOf(a)));
+}
+
 function checkAllowStatement(
   statement: Record<string, unknown>,
   owner: string,
   ctx: CheckContext,
-  add: (c: string, id: string, d: string) => void,
+  add: (c: string, id: string, d: string, seedGap?: SeedGapKey) => void,
 ): void {
   const { partialWildcardSets, wildcardResourceSets } = effective(ctx);
   if ('NotAction' in statement || 'NotResource' in statement || 'NotPrincipal' in statement) {
@@ -212,17 +244,28 @@ function checkAllowStatement(
   if (star.length > 0) add('IAM_ACTION_STAR', owner, `action "${star[0] ?? ''}" is a full wildcard`);
   const partial = actions.some((a) => a.includes('*') && !star.includes(a));
   if (partial && !setMatches(actions, partialWildcardSets)) {
-    add('IAM_PARTIAL_WILDCARD_UNLISTED', owner, `action set not listed: ${actionSetKey(actions)}`);
+    add(
+      'IAM_PARTIAL_WILDCARD_UNLISTED',
+      owner,
+      `action set not listed: ${actionSetKey(actions)}`,
+      eligibleForSeedGap(actions, SEED_GAP_SERVICES) ? 'iamSets' : undefined,
+    );
   }
   if (resourcesOfStatement(statement).includes('*') && !setMatches(actions, wildcardResourceSets)) {
-    add('IAM_RESOURCE_STAR_UNLISTED', owner, `Resource "*" with an unlisted action set: ${actionSetKey(actions)}`);
+    add(
+      'IAM_RESOURCE_STAR_UNLISTED',
+      owner,
+      `Resource "*" with an unlisted action set: ${actionSetKey(actions)}`,
+      eligibleForSeedGap(actions, SEED_GAP_WILDCARD_RESOURCE_SERVICES) ? 'iamSets' : undefined,
+    );
   }
 }
 
 /** SEC-SI-08: least privilege, stated as template-level assertions. */
 export const checkIam: TemplateChecker = (template, ctx) => {
   const violations: Violation[] = [];
-  const add = (code: string, id: string, detail: string) => violations.push(violation('SEC-SI-08', code, id, detail));
+  const add = (code: string, id: string, detail: string, seedGap?: SeedGapKey) =>
+    violations.push(violation('SEC-SI-08', code, id, detail, seedGap));
   let evaluated = 0;
   const documents: { owner: string; document: unknown }[] = [];
   for (const policy of ofType(template, 'AWS::IAM::Policy')) documents.push({ owner: policy.logicalId, document: prop(policy.properties, 'PolicyDocument') });
