@@ -7,7 +7,7 @@ import { EventLog, createRng } from '../sim-core/index';
 import { getMap, buildMapRuntime } from '../maps/index';
 import { QUALITY_PROFILES } from '../quality-profile/index';
 import { BotDirector, scheduleFor, spawnBots } from './index';
-import type { BotContext, BotInstance, BotView, DirectorCounters, Schedule, ShotRequest, SpawnBotsArgs } from './index';
+import type { BotContext, BotInstance, BotTarget, BotView, DirectorCounters, Schedule, ShotRequest, SpawnBotsArgs } from './index';
 
 describe('the barrel API end to end', () => {
   it('spawns a roster, builds a director and steps one tick through the barrel only', () => {
@@ -32,6 +32,10 @@ describe('the barrel API end to end', () => {
       log,
       nextShotId: () => 0,
     };
+    // BotTarget is the structural adapter shape round-engine builds (AM-DSN-BD-9). Assigning the
+    // context player to it checks that the re-exported type is the one BotContext uses.
+    const target: BotTarget = ctx.player;
+    expect(target.id).toBe('player');
     director.step(ctx);
     const views: readonly BotView[] = director.views();
     const shots: readonly ShotRequest[] = director.drainShots();

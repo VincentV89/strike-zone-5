@@ -5,9 +5,9 @@
 // The bot at roster index i perceives on tick t when (t + i) mod Pp is 0 and replans when
 // (t + i) mod Pr is 0. The mode is a pure function of (i, t, Pp, Pr): it keeps no state, so pause,
 // resume and a profile switch cannot drift. A period is round(60 / hz) with ties up, limited to
-// 1 .. 15 (perceive) and 1 .. 120 (replan). No Math.round: the shared scan kit allows only abs,
-// max, min and sqrt, so periodOf counts the thresholds instead (same result, 2,026,786 cases in
-// the design check).
+// 1 .. 15 (perceive) and 20 .. 60 (replan; AM-DSN-BD-5, AM-DSN-BD-6). No Math.round: the shared
+// scan kit allows only abs, max, min and sqrt, so periodOf counts the thresholds instead (same
+// result, 2,026,786 cases in the design check).
 
 import { TICK_RATE } from '../sim-core/index';
 import { QUALITY_PROFILES } from '../quality-profile/index';
@@ -75,6 +75,8 @@ export function resolvePeriods(profile: unknown, medium: unknown): PeriodResolut
       replan = maxReplan;
     }
   }
+  // AM-DSN-BD-6: the floor. periodOf already limited the period to the cap from above.
+  replan = Math.max(replan, DIRECTOR_CONFIG.minReplanPeriodTicks);
   return {
     schedule: Object.freeze({ perceivePeriodTicks: perceive, replanPeriodTicks: replan }),
     fallbacks,

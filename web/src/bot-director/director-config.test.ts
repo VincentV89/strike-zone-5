@@ -3,11 +3,12 @@
 // SDD-BD-5; gates GT-BD-2, GT-BD-3, GT-BD-4).
 
 import { describe, expect, it } from 'vitest';
-import { InvariantError, createRng } from '../sim-core/index';
+import { InvariantError, TICK_RATE, createRng, secondsToTicks } from '../sim-core/index';
 import type { Rng } from '../sim-core/index';
 import { COLLISION_CONFIG } from '../world-collision/index';
 import { COMBAT_CONFIG } from '../combat/index';
-import { createBot } from '../bot-ai/index';
+import { DIFFICULTY_PARAMS, createBot } from '../bot-ai/index';
+import { QUALITY_PROFILES } from '../quality-profile/index';
 import {
   DIRECTOR_CONFIG,
   at,
@@ -208,7 +209,8 @@ describe('DIRECTOR_CONFIG (T-BD-10)', () => {
     expect(DIRECTOR_CONFIG.maxSpawnCandidates).toBe(64);
     expect(DIRECTOR_CONFIG.spawnStandoffM).toBe(10);
     expect(DIRECTOR_CONFIG.maxPerceivePeriodTicks).toBe(15);
-    expect(DIRECTOR_CONFIG.maxReplanPeriodTicks).toBe(120);
+    expect(DIRECTOR_CONFIG.minReplanPeriodTicks).toBe(20);
+    expect(DIRECTOR_CONFIG.maxReplanPeriodTicks).toBe(60);
     expect(DIRECTOR_CONFIG.spawnStreamLabel).toBe('bot-spawns');
     expect(DIRECTOR_CONFIG.botStreamPrefix).toBe('bot:');
     expect(DIRECTOR_CONFIG.idPrefix).toBe('bot-');
@@ -246,5 +248,34 @@ describe('DIRECTOR_CONFIG (T-BD-10)', () => {
       evaluated += 1;
     }
     expect(evaluated).toBe(5);
+  });
+});
+
+describe('the perception cap keeps the difficulty ordering (T-BDD-12, SI-8, AM-DSN-BD-10)', () => {
+  const ticks = (sec: number): number => secondsToTicks(sec);
+  const cap = DIRECTOR_CONFIG.maxPerceivePeriodTicks;
+
+  it('a bot waits at most cap - 1 ticks for its first perception, and Hard still beats Normal and Normal beats Easy', () => {
+    const hard = ticks(DIFFICULTY_PARAMS.hard.reactionSec);
+    const normal = ticks(DIFFICULTY_PARAMS.normal.reactionSec);
+    const easy = ticks(DIFFICULTY_PARAMS.easy.reactionSec);
+    // Worst Hard first shot is reaction + (cap - 1); it must be earlier than the best Normal one.
+    expect(hard + cap - 1).toBeLessThan(normal);
+    expect(normal + cap - 1).toBeLessThan(easy);
+    // The cap is exactly the largest value that keeps the first inequality: one more breaks it.
+    expect(hard + (cap + 1) - 1).not.toBeLessThan(normal);
+    expect([hard, normal, easy]).toEqual([15, 30, 54]);
+    expect(TICK_RATE).toBe(60);
+  });
+
+  it('the Low perception rate is at least 4 Hz, which is a period of 15 ticks, the cap', () => {
+    expect(QUALITY_PROFILES.low.aiPerceptionHz).toBeGreaterThanOrEqual(4);
+    expect(Math.round(TICK_RATE / 4)).toBe(cap);
+    let evaluated = 0;
+    for (const profile of [QUALITY_PROFILES.low, QUALITY_PROFILES.medium, QUALITY_PROFILES.high]) {
+      expect(Math.round(TICK_RATE / profile.aiPerceptionHz)).toBeLessThanOrEqual(cap);
+      evaluated += 1;
+    }
+    expect(evaluated).toBe(3);
   });
 });

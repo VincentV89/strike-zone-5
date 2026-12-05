@@ -13,6 +13,7 @@ import { QUALITY_PROFILES } from '../quality-profile/index';
 import { BOT_STATES } from '../bot-ai/index';
 import type { BotContext } from '../bot-ai/index';
 import { BotDirector } from './bot-director';
+import { scheduleFor } from './schedule';
 import { spawnBots } from './spawn-bots';
 import type { SpawnBotsArgs } from './spawn-bots';
 
@@ -167,5 +168,110 @@ describe('determinism on the real maps (T-BD-50, BR-BD-52)', () => {
       return JSON.stringify(run.log.all) + JSON.stringify(run.director.views()) + JSON.stringify(run.director.drainShots());
     };
     expect(once()).toBe(once());
+  }, 30000);
+});
+
+describe('first-step stagger on the real map (T-BDD-9, SI-6, AM-DSN-BD-8)', () => {
+  // A bot that is stepped patrols and so changes position on its first stepped tick. The number of
+  // bots whose position differs from the spawn after tick 0 is therefore the number first stepped
+  // on tick 0. Red before the amendment (every bot is stepped on tick 0), green after it.
+  const PROFILE_LIST = [
+    ['low', QUALITY_PROFILES.low],
+    ['medium', QUALITY_PROFILES.medium],
+    ['high', QUALITY_PROFILES.high],
+  ] as const;
+
+  function movedByTick(def: MapDefinition, n: number, seed: number, profile: typeof QUALITY_PROFILES.low, ticks: number): number[] {
+    const rt = runtimeOf(def);
+    const bots = spawnBots({
+      config: { mapId: def.id, botCount: n, difficulty: 'normal' },
+      map: def,
+      playerSpawn: def.playerSpawns[0],
+      rng: createRng(seed),
+    } as unknown as SpawnBotsArgs);
+    const director = new BotDirector(bots, profile);
+    const log = new EventLog({ retainAll: true });
+    // Nobody can see or hear a player this far away, so every move is patrol.
+    const player = playerAt({ x: 5000, y: 0, z: 5000 });
+    const start = director.views().map((x) => JSON.stringify(x.pos));
+    let shotIds = 0;
+    const counts: number[] = [];
+    for (let tick = 0; tick < ticks; tick++) {
+      director.step({ world: rt.world, nav: rt.graph, player, noises: [], tick, log, nextShotId: () => shotIds++ });
+      const now = director.views();
+      let moved = 0;
+      for (let i = 0; i < now.length; i++) if (JSON.stringify(now[i]?.pos) !== start[i]) moved += 1;
+      counts.push(moved);
+    }
+    expect(director.counters().rejectedSteps).toBe(0);
+    return counts;
+  }
+
+  it('after tick 0 at most ceil(n / Pp) bots have moved, and by tick Pp - 1 every bot has (18 cases)', () => {
+    const def = getMap('desert-compound');
+    let evaluated = 0;
+    let busiest = 0;
+    for (const [label, profile] of PROFILE_LIST) {
+      const pp = scheduleFor(profile).perceivePeriodTicks;
+      for (const n of [5, 20]) {
+        for (const seed of [1, 2, 3]) {
+          const counts = movedByTick(def, n, seed, profile, pp + 2);
+          expect(counts[0] ?? Infinity, label + ' n ' + n + ' seed ' + seed + ' after tick 0').toBeLessThanOrEqual(Math.ceil(n / pp));
+          // Positive control: nobody is frozen, every bot has moved by tick Pp - 1.
+          expect(counts[pp - 1], label + ' n ' + n + ' seed ' + seed + ' by tick ' + (pp - 1)).toBe(n);
+          // The count never goes down (a moved bot has left its spawn point).
+          for (let t = 1; t < counts.length; t++) expect(counts[t] ?? 0).toBeGreaterThanOrEqual(counts[t - 1] ?? 0);
+          busiest = Math.max(busiest, counts[0] ?? 0);
+          evaluated += 1;
+        }
+      }
+    }
+    expect(evaluated).toBe(18);
+    // The bound was reached at least once: a test whose bound is never touched proves little.
+    expect(busiest).toBeGreaterThanOrEqual(2);
+  }, 30000);
+});
+
+describe('a scratch warm-up leaves the real roster untouched (T-BDD-8, DD-BDD-3, AM-DSN-BD-7)', () => {
+  // The pre-warm procedure the director owns and round-engine.create calls: build a scratch roster
+  // and director on the real world and graph, step it one tick into a scratch log, and drop it. It
+  // must change nothing the real roster does afterwards. Run on the committed code, a warm-up has
+  // no effect because bots keep all state in their own objects; this test is the guard for that.
+  function round(warm: boolean): string {
+    const def = getMap('desert-compound');
+    const rt = runtimeOf(def);
+    const args = (seed: number): SpawnBotsArgs =>
+      ({
+        config: { mapId: def.id, botCount: 8, difficulty: 'hard' },
+        map: def,
+        playerSpawn: def.playerSpawns[0],
+        rng: createRng(seed),
+      }) as unknown as SpawnBotsArgs;
+    if (warm) {
+      const scratch = new BotDirector(spawnBots(args(99)), QUALITY_PROFILES.medium);
+      let scratchIds = 0;
+      scratch.step({ world: rt.world, nav: rt.graph, player: playerSpot(def), noises: [], tick: 0, log: new EventLog({ retainAll: true }), nextShotId: () => scratchIds++ });
+      scratch.drainShots();
+    }
+    const director = new BotDirector(spawnBots(args(5)), QUALITY_PROFILES.high);
+    const log = new EventLog({ retainAll: true });
+    let shotIds = 0;
+    // The player stands beside the first bot, so the run holds sightings, fights and shots.
+    const spot = director.views()[0]?.pos ?? { x: 0, y: 0, z: 0 };
+    const player = playerAt({ x: spot.x + 0.01, y: spot.y, z: spot.z + 0.01 });
+    for (let tick = 0; tick < 600; tick++) {
+      director.step({ world: rt.world, nav: rt.graph, player, noises: [], tick, log, nextShotId: () => shotIds++ });
+    }
+    return JSON.stringify(log.all) + JSON.stringify(director.views()) + JSON.stringify(director.counters()) + JSON.stringify(director.drainShots()) + shotIds;
+  }
+
+  it('events, positions, counters and shot ids over 600 ticks are equal with and without the warm-up', () => {
+    const cold = round(false);
+    const warm = round(true);
+    expect(warm).toBe(cold);
+    // The run did something: a text that holds no event would be equal for the wrong reason.
+    expect(cold.length).toBeGreaterThan(2000);
+    expect(cold).toContain('BotStateChanged');
+    expect(cold).toContain('ShotFired');
   }, 30000);
 });

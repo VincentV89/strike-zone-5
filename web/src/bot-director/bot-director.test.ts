@@ -95,7 +95,8 @@ function run(r: Rig, d: BotDirector, from: number, ticks: number): void {
   for (let t = from; t < from + ticks; t++) d.step(ctxOf(r, t));
 }
 
-const internals = (d: BotDirector): { lastTick: number; running: boolean } => d as unknown as { lastTick: number; running: boolean };
+const internals = (d: BotDirector): { lastTick: number; startTick: number; running: boolean } =>
+  d as unknown as { lastTick: number; startTick: number; running: boolean };
 
 function thrown(fn: () => unknown): unknown {
   try {
@@ -289,7 +290,7 @@ describe('the schedule is applied (T-BD-27, T-BD-28, T-BD-41, T-BD-42, T-BD-111,
     expect(evaluated).toBe(8);
   });
 
-  it('a bot enters Engage on the first tick of its own perception phase, for Low and High (T-BD-41)', () => {
+  it('a bot enters Engage on the first tick of its own perception phase that is not before its first step, for Low and High (T-BD-41)', () => {
     let evaluated = 0;
     for (const profile of [LOW, HIGH]) {
       const r = makeRig();
@@ -303,13 +304,36 @@ describe('the schedule is applied (T-BD-27, T-BD-28, T-BD-41, T-BD-42, T-BD-111,
         const engage = events(r, 'BotStateChanged').filter((e) => e.type === 'BotStateChanged' && e.botId === 'bot-0' + (i + 1) && e.to === 'Engage');
         const first = engage[0];
         expect(first, 'bot ' + i).toBeDefined();
-        let expected = 0;
+        // A bot is not stepped before startTick + (i mod period) (AM-DSN-BD-8), so the first
+        // perception is the smallest t at or after that with (t + i) mod period equal to 0.
+        let expected = i % period;
         while ((expected + i) % period !== 0) expected += 1;
         expect(first?.tick, 'bot ' + i + ' period ' + period).toBe(expected);
         evaluated += 1;
       }
     }
     expect(evaluated).toBe(16);
+  });
+
+  it('the first-step stagger counts from the first accepted tick, not from tick 0 (AM-DSN-BD-8)', () => {
+    let evaluated = 0;
+    for (const first of [1, 100, 1_000_003]) {
+      const r = makeRig();
+      const bots = ringBots(8);
+      const d = new BotDirector(bots, MEDIUM);
+      const period = d.schedule().perceivePeriodTicks;
+      const start = bots.map((b) => JSON.stringify(botView(b).pos));
+      const movedAt = (): number => bots.filter((b, i) => JSON.stringify(botView(b).pos) !== start[i]).length;
+      d.step(ctxOf(r, first));
+      expect(internals(d).startTick, 'startTick for first tick ' + first).toBe(first);
+      // Only the bots whose index is 0 mod the period are stepped on the first accepted tick.
+      expect(movedAt(), 'moved on the first tick ' + first).toBe(Math.ceil(8 / period));
+      for (let t = first + 1; t < first + period; t++) d.step(ctxOf(r, t));
+      expect(internals(d).startTick, 'startTick is written once').toBe(first);
+      expect(movedAt(), 'every bot has moved by first + period - 1, from ' + first).toBe(8);
+      evaluated += 1;
+    }
+    expect(evaluated).toBe(3);
   });
 
   it('hearing is not scheduled: a noise changes a patrolling bot on the tick it arrives (T-BD-42)', () => {
@@ -812,6 +836,221 @@ describe('counters (T-BD-120, T-BD-134, SD-BD-8)', () => {
     expect(c0.rejectedSteps).toBe(0);
     expect(n).toBe(7);
   });
+});
+
+describe('limits copied from bot-ai agree with bot-ai (T-BDX-2, T-BDX-3, SEC-BDX-12)', () => {
+  // gateRejects is an own data field of the bot instance (bot-ai keeps the brain on the same object).
+  // It is read as a plain property so no deep import of bot-ai is needed. The first check makes a
+  // rename fail loudly instead of reading undefined.
+  const gateRejectsOf = (b: BotInstance): number => {
+    const value = (b as unknown as { gateRejects?: unknown }).gateRejects;
+    expect(typeof value, 'gateRejects is a number on the instance').toBe('number');
+    return value as number;
+  };
+  const posOf = (b: BotInstance): string => JSON.stringify(botView(b).pos);
+
+  // n bots around the ring nodes, never inside the building; unique ids bot-01 and up.
+  const crowd = (n: number): BotInstance[] =>
+    Array.from({ length: n }, (_, i) => {
+      const node = RING[i % 8] ?? [8, 0];
+      const lap = Math.floor(i / 8);
+      return bot('bot-' + String(i + 1).padStart(2, '0'), node[0] + (lap % 4) * 0.9, node[1] + Math.floor(lap / 4) * 0.9, 'normal', i + 1);
+    });
+
+  it('tick 1e9 is accepted by the director and by bot-ai; 1e9 + 1 is rejected by both (T-BDX-2)', () => {
+    let evaluated = 0;
+    const r = makeRig();
+    const bots = ringBots(1);
+    const d = new BotDirector(bots, MEDIUM);
+    const first = bots[0] as BotInstance;
+    d.step(ctxOf(r, 1_000_000_000));
+    expect(d.counters().rejectedSteps).toBe(0);
+    expect(gateRejectsOf(first)).toBe(0);
+    expect(internals(d).lastTick).toBe(1_000_000_000);
+    evaluated += 1;
+    d.step(ctxOf(r, 1_000_000_001));
+    expect(d.counters().rejectedSteps).toBe(1);
+    expect(internals(d).lastTick).toBe(1_000_000_000);
+    evaluated += 1;
+    // bot-ai itself: the same limit, from the other side.
+    const alone = ringBots(1);
+    const b = alone[0] as BotInstance;
+    stepBot(b, ctxOf(r, 1_000_000_000), modeFor(0, 1_000_000_000, scheduleFor(MEDIUM)));
+    expect(gateRejectsOf(b)).toBe(0);
+    stepBot(b, ctxOf(r, 1_000_000_001), modeFor(0, 1_000_000_001, scheduleFor(MEDIUM)));
+    expect(gateRejectsOf(b)).toBe(1);
+    evaluated += 2;
+    expect(evaluated).toBe(4);
+  });
+
+  it('a roster of 64 runs 600 ticks with no bot-ai rejection and moves; 65 throws (T-BDX-3)', () => {
+    const r = makeRig();
+    const bots = crowd(64);
+    const d = new BotDirector(bots, MEDIUM);
+    const before = bots.map(posOf);
+    run(r, d, 0, 600);
+    expect(d.counters().rejectedSteps).toBe(0);
+    let evaluated = 0;
+    let moved = 0;
+    for (let i = 0; i < bots.length; i++) {
+      expect(gateRejectsOf(bots[i] as BotInstance), 'bot ' + i).toBe(0);
+      if (posOf(bots[i] as BotInstance) !== before[i]) moved += 1;
+      evaluated += 1;
+    }
+    expect(evaluated).toBe(64);
+    // Positive control: a roster that bot-ai silently ignored would not move at all.
+    expect(moved).toBeGreaterThan(32);
+    expect(messageOf(() => new BotDirector(crowd(65), MEDIUM))).toBe('BotDirector: roster is too long');
+  }, 30000);
+});
+
+describe('an unusable world or graph stops the director at tick 0 and leaves it inert (T-BDX-1, AM-DSN-BD-4)', () => {
+  // The first stepBot call of a bot probes the pair with nodesHiddenFrom, so a graph that
+  // buildNavGraph did not build, or a world that is not the graph's world, throws a literal at once.
+  // A NaN-bound world cannot be made the graph's world: buildNavGraph itself refuses it, so the
+  // reachable form of that row is a NaN-bound copy beside the real graph (deviation from the design
+  // text, which expected bot-ai's finite-position literal).
+  const nanBounds = (r: Rig): CollisionWorld => ({ ...r.world, bounds: box(Number.NaN, -1, -60, 60, 10, 60) }) as CollisionWorld;
+  const ROWS: ReadonlyArray<readonly [string, (r: Rig) => { world: unknown; nav: unknown }, string]> = [
+    ['an empty world and an empty graph', () => ({ world: {}, nav: {} }), 'nodesHiddenFrom: g was not built by buildNavGraph'],
+    ['a spread copy of the world', (r) => ({ world: { ...r.world }, nav: r.nav }), 'nodesHiddenFrom: world is not the world the graph was built from'],
+    ['a NaN-bound copy of the world', (r) => ({ world: nanBounds(r), nav: r.nav }), 'nodesHiddenFrom: world is not the world the graph was built from'],
+  ];
+
+  it('each row throws its literal InvariantError on tick 0, then every later call is a counted no-op', () => {
+    let evaluated = 0;
+    for (const [label, parts, literal] of ROWS) {
+      const r = makeRig();
+      const bots = ringBots(3);
+      const d = new BotDirector(bots, MEDIUM);
+      const before = viewsText(d);
+      const { world, nav } = parts(r);
+      const ctx = (tick: number): BotContext => ctxOf(r, tick, { world, nav });
+      const first = thrown(() => d.step(ctx(0)));
+      expect(first, label).toBeInstanceOf(InvariantError);
+      expect((first as Error).message, label).toBe(literal);
+      // The fault was reached, the director is inert, and nothing moved.
+      expect(internals(d).running, label).toBe(true);
+      expect(d.counters().rejectedSteps, label).toBe(0);
+      d.step(ctx(1));
+      expect(d.counters().rejectedSteps, label).toBe(1);
+      d.step(ctxOf(r, 2));
+      expect(d.counters().rejectedSteps, label + ' even with a good context').toBe(2);
+      expect(viewsText(d), label).toBe(before);
+      expect(events(r), label).toEqual([]);
+      evaluated += 1;
+    }
+    expect(evaluated).toBe(3);
+  });
+
+  it('control: the real pair runs the same roster without a throw', () => {
+    const r = makeRig();
+    const d = new BotDirector(ringBots(3), MEDIUM);
+    run(r, d, 0, 5);
+    expect(internals(d).running).toBe(false);
+    expect(d.counters().rejectedSteps).toBe(0);
+  });
+});
+
+describe('a roster member that createBot did not make (T-BDX-4)', () => {
+  it('is accepted, never throws, counts no rejection and keeps its default view', () => {
+    const r = makeRig();
+    const fake = { id: 'bot-01', alive: true } as unknown as BotInstance;
+    const real = bot('bot-02', 8, 0, 'normal', 2);
+    const d = new BotDirector([fake, real], MEDIUM);
+    expect(d.roster().length).toBe(2);
+    const before = JSON.stringify(botView(real));
+    run(r, d, 0, 30);
+    expect(d.counters().rejectedSteps).toBe(0);
+    expect(internals(d).running).toBe(false);
+    // The real member is stepped (positive control); the fake one is silently inert.
+    expect(JSON.stringify(botView(real))).not.toBe(before);
+    const view = d.views()[0];
+    expect(view?.id).toBe('bot-01');
+    expect(view?.state).toBe('Patrol');
+  });
+});
+
+describe('exceptions from a port or a member getter (T-BDD-3)', () => {
+  it('a log.emit that throws gives the same exception, an inert director, counted later calls and working queries', () => {
+    const r = makeRig();
+    r.player = { id: 'player', alive: true, pos: v(0, 0, -10), height: 1.8, radius: 0.35 };
+    const d = new BotDirector([bot('bot-01', 0, -30, 'normal', 1), bot('bot-02', 4, -30, 'normal', 2)], HIGH);
+    const boom = new Error('emit failed');
+    let emits = 0;
+    const log = {
+      emit: (): void => {
+        emits += 1;
+        throw boom;
+      },
+    };
+    let caught: unknown;
+    for (let t = 0; t < 60 && caught === undefined; t++) caught = thrown(() => d.step(ctxOf(r, t, { log })));
+    expect(emits, 'the fault was reached').toBe(1);
+    expect(caught).toBe(boom);
+    expect(internals(d).running).toBe(true);
+    const rejected = d.counters().rejectedSteps;
+    d.step(ctxOf(r, 100));
+    expect(d.counters().rejectedSteps).toBe(rejected + 1);
+    expect(d.views().length).toBe(2);
+    expect(d.roster().length).toBe(2);
+    expect(d.aliveCount()).toBe(2);
+    expect(d.drainShots()).toEqual([]);
+  });
+
+  it('a member whose alive getter throws makes the next step throw that exception and leaves the director inert', () => {
+    const r = makeRig();
+    const members = ringBots(2);
+    const boom = new Error('alive getter');
+    const d = new BotDirector(members, MEDIUM);
+    d.step(ctxOf(r, 0));
+    let reached = 0;
+    Object.defineProperty(members[1], 'alive', {
+      get(): boolean {
+        reached += 1;
+        throw boom;
+      },
+    });
+    const got = thrown(() => d.step(ctxOf(r, 1)));
+    expect(reached, 'the getter was read').toBeGreaterThan(0);
+    // botView reads alive, so the exception comes out of step; the director is inert afterwards.
+    expect(got).toBe(boom);
+    // botView runs in S6, after running was set: the exception skips S10, so the director is inert.
+    expect(internals(d).running).toBe(true);
+    d.step(ctxOf(r, 2));
+    expect(d.counters().rejectedSteps).toBe(1);
+    expect(thrown(() => d.aliveCount())).toBe(boom);
+  });
+});
+
+describe('a hostile noise list (T-BDD-5)', () => {
+  it('a Proxy list with length 1e9 passes the director gate and bot-ai reads at most its own cap; the tick completes and the bots move', () => {
+    const r = makeRig();
+    let lengthReads = 0;
+    let elementReads = 0;
+    const hostile = new Proxy([] as NoiseEvent[], {
+      get(target, key, receiver): unknown {
+        if (key === 'length') {
+          lengthReads += 1;
+          return 1e9;
+        }
+        elementReads += 1;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const bots = ringBots(3);
+    const d = new BotDirector(bots, MEDIUM);
+    const before = bots.map((b) => JSON.stringify(botView(b).pos));
+    for (let t = 0; t < 30; t++) d.step(ctxOf(r, t, { noises: hostile }));
+    expect(lengthReads, 'the list was asked for its length').toBeGreaterThan(0);
+    expect(d.counters().rejectedSteps).toBe(0);
+    expect(internals(d).lastTick).toBe(29);
+    // Moved bots prove the tick completed; 1e9 element reads would not have finished at all.
+    expect(bots.filter((b, i) => JSON.stringify(botView(b).pos) !== before[i]).length).toBeGreaterThan(0);
+    // bot-ai reads at most 64 entries per call (noiseReadCap), so 3 bots over 30 ticks stay far below 1e9.
+    expect(elementReads, 'the list was read').toBeGreaterThan(0);
+    expect(elementReads).toBeLessThanOrEqual(64 * 3 * 30);
+  }, 5000);
 });
 
 describe('hang guards, labelled as such (T-BD-118, SD-BD-3)', () => {

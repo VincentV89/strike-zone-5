@@ -1304,6 +1304,8 @@ const GOOD_STEP = [
   '      return;',
   '    }',
   '    this.lastTick = tick;',
+  '    if (this.startTick < 0) this.startTick = tick;',
+  '    const sinceStart = tick - this.startTick;',
   '    this.running = true;',
   '    const periods = this.periods;',
   '    const n = this.bots.length;',
@@ -1313,7 +1315,9 @@ const GOOD_STEP = [
   '      const others = buildOthers(views, 2);',
   '      const tc: BotContext = Object.freeze({ world, nav, player, noises, tick, log, nextShotId, others });',
   '      for (let i = 0; i < n; i++) {',
-  '        stepBot(at(this.bots, i), tc, modeFor(i, tick, periods));',
+  '        if (sinceStart >= i % periods.perceivePeriodTicks) {',
+  '          stepBot(at(this.bots, i), tc, modeFor(i, tick, periods));',
+  '        }',
   '      }',
   '    }',
   '    this.running = false;',
@@ -1330,7 +1334,7 @@ describe('bot-director scan fixtures: every unit rule flags its failing sample a
     expect(flagged(GOOD_STEP.replace('    this.running = false;\n  }', '    this.running = false;\n    this.running = false;\n  }'))).toBeGreaterThan(0);
     expect(flagged(GOOD_STEP.replace('    const n = this.bots.length;', '    try { f(); } catch { f(); }\n    const n = this.bots.length;'))).toBeGreaterThan(0);
     expect(flagged(GOOD_STEP.replace('    if (n > 0) {', '    stepBot(at(this.bots, 0), tc, modeFor(0, tick, periods));\n    if (n > 0) {'))).toBeGreaterThan(0);
-    expect(flagged(GOOD_STEP.replace('    this.lastTick = tick;\n    this.running = true;\n    const periods = this.periods;', '    const periods = this.periods;\n    this.lastTick = tick;\n    this.running = true;'))).toBeGreaterThan(0);
+    expect(flagged(GOOD_STEP.replace('    this.lastTick = tick;\n    if (this.startTick < 0) this.startTick = tick;\n    const sinceStart = tick - this.startTick;\n    this.running = true;\n    const periods = this.periods;', '    const periods = this.periods;\n    this.lastTick = tick;\n    this.running = true;'))).toBeGreaterThan(0);
     expect(flagged(GOOD_STEP.replace("readProp(ctx, 'nav')", "readProp(ctx, 'world')"))).toBeGreaterThan(0);
     expect(flagged(GOOD_STEP.replace('{ world, nav, player, noises, tick, log, nextShotId, others }', '{ world, nav, noises, player, tick, log, nextShotId, others }'))).toBeGreaterThan(0);
     expect(flagged(GOOD_STEP.replace('Object.freeze({ world', '({ world'))).toBeGreaterThan(0);
@@ -1521,7 +1525,7 @@ describe('bot-director unit rules on the real files', () => {
     expect(classes.length).toBe(1);
     const members: readonly ts.ClassElement[] = classes[0]?.members ?? [];
     expect(members.filter(ts.isPropertyDeclaration).map((m) => m.name.getText(sf))).toEqual([
-      'bots', 'periods', 'lastTick', 'running', 'rejectedSteps', 'profileFallbacks',
+      'bots', 'periods', 'lastTick', 'startTick', 'running', 'rejectedSteps', 'profileFallbacks',
     ]);
     expect(members.filter(ts.isMethodDeclaration).map((m) => m.name.getText(sf)).sort()).toEqual([
       'aliveCount', 'counters', 'drainShots', 'roster', 'schedule', 'setProfile', 'step', 'views',

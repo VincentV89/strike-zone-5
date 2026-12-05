@@ -20,6 +20,7 @@ const VALUE_NAMES: readonly string[] = ['BotDirector', 'scheduleFor', 'spawnBots
 const TYPE_NAMES: readonly string[] = [
   'BotContext',
   'BotInstance',
+  'BotTarget',
   'BotView',
   'DirectorCounters',
   'Schedule',
@@ -182,5 +183,74 @@ describe(UNIT + ' public surface: the real files outside the unit', () => {
       for (const f of scan(ts.sys.readFile(path) ?? '', path)) findings.push(f.file + ':' + f.line + ' ' + f.specifier);
     }
     expect(findings).toEqual([]);
+  });
+});
+
+// T-BDD-7 (AM-DSN-BD-3): the importers of the barrel are a closed list that follows the approved
+// unit graph and contract-bot-roster: round-engine and scenario-harness. Any other directory, and
+// web/src/main.ts, is a finding. import-graph cannot see this (a lower or same-layer importer
+// passes it), so this scan is the only guard. A harness outside web/src is not scanned.
+const ALLOWED_IMPORTERS: readonly string[] = ['round-engine', 'scenario-harness'];
+
+function namesTheUnit(text: string, file: string): boolean {
+  const sf = parseFile(text, file);
+  let found = false;
+  walk(sf, (n) => {
+    const spec = specifierOf(n);
+    if (spec !== null && spec.split('/').indexOf(UNIT) >= 0) found = true;
+  });
+  return found;
+}
+
+// The first path segment under web/src, or '(root)' for a file directly under it (main.ts).
+function importerDirectory(path: string, src: string): string {
+  const rest = path.slice(src.length + 1);
+  const at = rest.indexOf('/');
+  return at < 0 ? '(root)' : rest.slice(0, at);
+}
+
+interface SourceFile {
+  readonly path: string;
+  readonly text: string;
+}
+
+// Directories that import the unit, never counting the unit itself.
+function importerDirectories(files: readonly SourceFile[], src: string): string[] {
+  const out = new Set<string>();
+  for (const f of files) {
+    const dir = importerDirectory(f.path, src);
+    if (dir !== UNIT && namesTheUnit(f.text, f.path)) out.add(dir);
+  }
+  return [...out].sort();
+}
+
+const violations = (dirs: readonly string[]): string[] => dirs.filter((d) => !ALLOWED_IMPORTERS.includes(d));
+
+describe(UNIT + ' public surface: the closed list of importers (T-BDD-7, AM-DSN-BD-3)', () => {
+  const SRC = '/r/web/src';
+  const barrel = imp('.', '.', '/' + UNIT + '/index');
+  const file = (dir: string, name: string, text: string): SourceFile => ({ path: SRC + '/' + dir + '/' + name, text });
+
+  it('the allowed directories pass and any other directory, a root file or a test file is a finding', () => {
+    expect(violations(importerDirectories([file('round-engine', 'a.ts', barrel), file('scenario-harness', 'b.ts', barrel)], SRC))).toEqual([]);
+    expect(violations(importerDirectories([file('hud', 'a.ts', barrel)], SRC))).toEqual(['hud']);
+    expect(violations(importerDirectories([file('game-runtime', 'a.ts', barrel)], SRC))).toEqual(['game-runtime']);
+    expect(violations(importerDirectories([{ path: SRC + '/main.ts', text: barrel }], SRC))).toEqual(['(root)']);
+    expect(violations(importerDirectories([file('renderer', 'a.test.ts', barrel)], SRC))).toEqual(['renderer']);
+    expect(violations(importerDirectories([file('hud', 'a.ts', 'const s = "' + UNIT + '";')], SRC))).toEqual([]);
+    expect(importerDirectories([file(UNIT, 'a.ts', barrel)], SRC)).toEqual([]);
+  });
+
+  it('the real files: every importing directory is on the list, and the scan evaluated more than 10 files', () => {
+    const root = ts.sys.getCurrentDirectory().replaceAll('\\', '/');
+    expect(ts.sys.fileExists(root + '/config/coverage-scope.json'), 'run vitest from the repository root').toBe(true);
+    const src = root + '/web/src';
+    const files = ts.sys
+      .readDirectory(src, ['.ts', '.tsx'])
+      .map((p) => p.replaceAll('\\', '/'))
+      .filter((p) => !p.startsWith(src + '/' + UNIT + '/'))
+      .map((path) => ({ path, text: ts.sys.readFile(path) ?? '' }));
+    expect(files.length).toBeGreaterThan(10);
+    expect(violations(importerDirectories(files, src))).toEqual([]);
   });
 });

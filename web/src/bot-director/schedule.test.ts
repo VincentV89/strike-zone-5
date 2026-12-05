@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { createRng } from '../sim-core/index';
+import { BOT_COUNTS } from '../match-setup/index';
 import { QUALITY_PROFILES } from '../quality-profile/index';
 import { DIRECTOR_CONFIG } from './director-config';
 import {
@@ -146,7 +147,7 @@ describe('unusable rates use the Medium value (T-BD-110, T-BD-111, T-BD-123, BR-
     const hostileMedium: readonly unknown[] = [null, {}, { aiPerceptionHz: Number.NaN, aiReplanHz: 0 }, 'x'];
     for (const m of hostileMedium) {
       const both = resolvePeriods(null, m);
-      expect(both.schedule).toEqual(sched(15, 120));
+      expect(both.schedule).toEqual(sched(15, 60));
       expect(both.fallbacks).toBe(4);
       const onlyProfile = resolvePeriods(QUALITY_PROFILES.low, m);
       expect(onlyProfile.schedule).toEqual(sched(12, 60));
@@ -364,5 +365,186 @@ describe('gap across a profile change (T-BD-34, BR-BD-35)', () => {
     expect(evaluated).toBe(15 * 15 * 30 * 15);
     expect(largestGap(sched(14, 120), sched(15, 120), 177, 19, 400)).toBe(28);
     expect(largestGap(sched(cap, 120), sched(cap, 120), 177, 19, 400)).toBe(cap);
+  });
+});
+
+describe('schedule formula parity with bot-ai (T-BDD-10, SI-7)', () => {
+  it('modeFor equals the inline formula for the three real profiles, bots 0 to 63 and ticks 0 to 599', () => {
+    let evaluated = 0;
+    for (const profile of PROFILES) {
+      const s = scheduleFor(profile);
+      for (let i = 0; i < 64; i++) {
+        for (let t = 0; t < 600; t++) {
+          const mode = modeFor(i, t, s);
+          // The formula bot-ai's T-BAN-9 writes inline, with no shared helper.
+          expect(mode.perceive, 'perceive ' + i + ' ' + t).toBe((t + i) % s.perceivePeriodTicks === 0);
+          expect(mode.replan, 'replan ' + i + ' ' + t).toBe((t + i) % s.replanPeriodTicks === 0);
+          evaluated += 1;
+        }
+      }
+    }
+    expect(evaluated).toBe(3 * 64 * 600);
+  });
+});
+
+describe('invariant table over the real and the hostile rates (T-BDD-11a, SI-1 to SI-3, SI-5, AM-DSN-BD-5, AM-DSN-BD-6)', () => {
+  // [aiPerceptionHz, aiReplanHz] pairs: the three real profiles, then hostile rates. Rates of 60
+  // Hz and above give period 1 before the floor; 0.01 Hz and below give the cap.
+  const REAL: ReadonlyArray<readonly [number, number]> = PROFILES.map((p) => [p.aiPerceptionHz, p.aiReplanHz] as const);
+  const HOSTILE: ReadonlyArray<readonly [number, number]> = [
+    [10, 1000], [10, 60], [10, 30], [10, 6], [10, 3.01], [10, 2.9], [10, 0.5], [10, 0.01],
+    [60, 1000], [1000, 1000], [0.1, 1], [Number.MIN_VALUE, Number.MIN_VALUE],
+  ];
+  const ROWS = [...REAL, ...HOSTILE];
+
+  it('the replan period is always in [20, 60] and the perceive period in [1, 15]', () => {
+    let evaluated = 0;
+    for (const [pp, pr] of ROWS) {
+      const s = resolveSchedule({ aiPerceptionHz: pp, aiReplanHz: pr }).schedule;
+      expect(s.replanPeriodTicks, pp + '/' + pr).toBeGreaterThanOrEqual(20);
+      expect(s.replanPeriodTicks, pp + '/' + pr).toBeLessThanOrEqual(60);
+      expect(s.perceivePeriodTicks, pp + '/' + pr).toBeGreaterThanOrEqual(1);
+      expect(s.perceivePeriodTicks, pp + '/' + pr).toBeLessThanOrEqual(15);
+      evaluated += 1;
+    }
+    expect(evaluated).toBe(15);
+    expect(DIRECTOR_CONFIG.minReplanPeriodTicks).toBe(20);
+    expect(DIRECTOR_CONFIG.maxReplanPeriodTicks).toBe(60);
+  });
+
+  it('per tick at most ceil(n / P) bots perceive or replan, and at most 1 replans for n up to 20', () => {
+    let evaluated = 0;
+    let busiest = 0;
+    for (const [pp, pr] of ROWS) {
+      const s = resolveSchedule({ aiPerceptionHz: pp, aiReplanHz: pr }).schedule;
+      for (const n of BOT_COUNTS) {
+        for (let t = 0; t < 240; t++) {
+          let perceiving = 0;
+          let replanning = 0;
+          for (let i = 0; i < n; i++) {
+            const mode = modeFor(i, t, s);
+            if (mode.perceive) perceiving += 1;
+            if (mode.replan) replanning += 1;
+          }
+          expect(perceiving, pp + '/' + pr + ' n ' + n + ' t ' + t).toBeLessThanOrEqual(Math.ceil(n / s.perceivePeriodTicks));
+          expect(replanning, pp + '/' + pr + ' n ' + n + ' t ' + t).toBeLessThanOrEqual(Math.ceil(n / s.replanPeriodTicks));
+          if (n <= 20) expect(replanning, pp + '/' + pr + ' n ' + n + ' t ' + t).toBeLessThanOrEqual(1);
+          busiest = Math.max(busiest, replanning);
+          evaluated += 1;
+        }
+      }
+    }
+    expect(evaluated).toBe(15 * BOT_COUNTS.length * 240);
+    expect(BOT_COUNTS.length).toBe(8);
+    // Positive control: the scan reached a tick on which a bot replans.
+    expect(busiest).toBe(1);
+  });
+
+  it('with a fixed profile the gap between two replans of one bot equals the replan period', () => {
+    let evaluated = 0;
+    for (const [pp, pr] of ROWS) {
+      const s = resolveSchedule({ aiPerceptionHz: pp, aiReplanHz: pr }).schedule;
+      for (let i = 0; i < 20; i++) {
+        let last = -1;
+        let gaps = 0;
+        for (let t = 0; t < 400; t++) {
+          if (!modeFor(i, t, s).replan) continue;
+          if (last >= 0) {
+            expect(t - last, pp + '/' + pr + ' bot ' + i).toBe(s.replanPeriodTicks);
+            gaps += 1;
+          }
+          last = t;
+        }
+        expect(gaps, 'bot ' + i + ' had gaps to compare').toBeGreaterThanOrEqual(5);
+        evaluated += 1;
+      }
+    }
+    expect(evaluated).toBe(15 * 20);
+  });
+});
+
+describe('replan gap across a profile switch (T-BDD-11b, SI-4)', () => {
+  // The gap between the last replan before `at` (old schedule) and the first replan from `at` on
+  // (new schedule) for the bot at roster index i. null when the bot had no earlier replan.
+  function switchGap(old: Schedule, next: Schedule, at: number, i: number): number | null {
+    let last = -1;
+    for (let t = at - 1; t >= 0 && last < 0; t--) if ((t + i) % old.replanPeriodTicks === 0) last = t;
+    if (last < 0) return null;
+    let first = at;
+    while ((first + i) % next.replanPeriodTicks !== 0) first += 1;
+    return first - last;
+  }
+  // The six ordered pairs of two different real profiles.
+  const PAIRS: ReadonlyArray<readonly [Schedule, Schedule]> = PROFILES.flatMap((a) =>
+    PROFILES.filter((b) => b !== a).map((b) => [scheduleFor(a), scheduleFor(b)] as const),
+  );
+
+  it('is at most Pold + Pnew - 1 for every switch tick and index (Must)', () => {
+    let evaluated = 0;
+    for (const [old, next] of PAIRS) {
+      for (let at = 0; at < 240; at++) {
+        for (let i = 0; i < 64; i++) {
+          const gap = switchGap(old, next, at, i);
+          if (gap === null) continue;
+          expect(gap, old.replanPeriodTicks + ' to ' + next.replanPeriodTicks + ' at ' + at + ' bot ' + i).toBeLessThanOrEqual(
+            old.replanPeriodTicks + next.replanPeriodTicks - 1,
+          );
+          evaluated += 1;
+        }
+      }
+    }
+    expect(PAIRS.length).toBe(6);
+    expect(evaluated).toBeGreaterThan(80000);
+  });
+
+  it('the worst gap of the real table is 80 (drift detector for the session-config table, Should)', () => {
+    let worst = 0;
+    for (const [old, next] of PAIRS) {
+      for (let at = 0; at < 240; at++) {
+        for (let i = 0; i < 64; i++) worst = Math.max(worst, switchGap(old, next, at, i) ?? 0);
+      }
+    }
+    expect(worst).toBe(80);
+  });
+});
+
+describe('schedule maxima for the largest roster and the cap row (T-BDX-5)', () => {
+  // [label, schedule, expected busiest perceive tick, expected busiest replan tick] for n = 64.
+  const ROWS: ReadonlyArray<readonly [string, Schedule, number, number]> = [
+    ['low', sched(12, 60), 6, 2],
+    ['medium', sched(10, 40), 7, 2],
+    ['high', sched(6, 30), 11, 3],
+    ['the cap row', sched(15, 60), 5, 2],
+  ];
+
+  it('for 64 bots the busiest tick has exactly ceil(64 / P) perceiving and replanning bots', () => {
+    let evaluated = 0;
+    for (const [label, s, perceiveMax, replanMax] of ROWS) {
+      let perceive = 0;
+      let replan = 0;
+      for (let t = 0; t < 240; t++) {
+        let p = 0;
+        let r = 0;
+        for (let i = 0; i < 64; i++) {
+          const mode = modeFor(i, t, s);
+          if (mode.perceive) p += 1;
+          if (mode.replan) r += 1;
+        }
+        perceive = Math.max(perceive, p);
+        replan = Math.max(replan, r);
+        evaluated += 1;
+      }
+      expect(perceive, label + ' perceive').toBe(perceiveMax);
+      expect(perceive, label).toBe(Math.ceil(64 / s.perceivePeriodTicks));
+      expect(replan, label + ' replan').toBe(replanMax);
+      expect(replan, label).toBe(Math.ceil(64 / s.replanPeriodTicks));
+    }
+    expect(evaluated).toBe(4 * 240);
+  });
+
+  it('the cap row is what an unusable Medium table resolves to', () => {
+    const both = resolvePeriods(null, null);
+    expect(both.schedule).toEqual(sched(DIRECTOR_CONFIG.maxPerceivePeriodTicks, DIRECTOR_CONFIG.maxReplanPeriodTicks));
+    expect(both.schedule).toEqual(sched(15, 60));
   });
 });
