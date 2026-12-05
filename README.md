@@ -70,5 +70,5 @@ Core files must not use `three`, `react`, DOM globals, `Math.random`, `Date.now`
 
 ## Manual scripts
 
-- `MS-VERIFY-INSTALL`: on a machine that can reach the npm registry, run `npm install` once to create `package-lock.json`, commit it, run `npm run format`, then run `npm run verify` and record the result. This is the first real test of the pinned versions.
+- `MS-VERIFY-INSTALL`: on a machine that can reach the npm registry, run `npm install` once to create `package-lock.json`, commit it, run `npm run format`, then run `npm run verify` and record the result. This is the first real test of the pinned versions. Then run `MS-SITE-PINS` (see the site-infrastructure notes) before the first merge-gate `npm run verify`: it replaces the provisional CDK pins and the seed values in `infra/lib/policy.ts` with observed ones.
 - `MS-SKELETON-1`: run `npm run dev --workspace web`, open the printed address in a desktop browser with WebGL2, and confirm a dark, empty full-window canvas with no console error. Not run in the build environment (no browser or GPU).
