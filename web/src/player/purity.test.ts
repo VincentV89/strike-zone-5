@@ -610,6 +610,15 @@ function helperBlockNames(text: string): string[] | null {
 // ST-PL-13 and ST-PL-17: the only call of .emit is in emitIf; every object literal with a type
 // property is a WeaponEvent or a Footstep; no other event type name appears as a string literal.
 // Returns the findings and the number of .emit call sites seen.
+// The product writes the type as a string literal followed by as const, which is an as expression
+// in the syntax tree, so the initializer is read through as and parenthesised expressions first
+// (patch PL-PLD-1). Only the wrapper is skipped: a computed value under as const stays a finding.
+function unwrapAsExpression(e: ts.Expression): ts.Expression {
+  let current = e;
+  while (ts.isAsExpression(current) || ts.isParenthesizedExpression(current)) current = current.expression;
+  return current;
+}
+
 function scan13(text: string, file: string): { findings: Finding[]; emitCalls: number } {
   const sf = parse(text, file);
   const findings: Finding[] = [];
@@ -622,7 +631,7 @@ function scan13(text: string, file: string): { findings: Finding[]; emitCalls: n
     if (ts.isObjectLiteralExpression(n)) {
       for (const p of n.properties) {
         if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === 'type') {
-          const v = p.initializer;
+          const v = unwrapAsExpression(p.initializer);
           const value = ts.isStringLiteral(v) ? v.text : null;
           if (value !== 'WeaponEvent' && value !== 'Footstep') {
             findings.push({ rule: 'ST-PL-13', file, line: lineOf(sf, p), detail: 'object with an unexpected type' });
@@ -1064,6 +1073,30 @@ describe(UNIT_LABEL + ' scan fixtures: every rule flags its failing sample and p
     expect(scan17(STEP_SAMPLE.replace('  emitIf(log, e3);\n', '  emitIf(log, e3);\n  emitIf(log, e4);\n'), 'step-player.ts').length).toBe(1);
     expect(scan17(STEP_SAMPLE.replace('  emitIf(log, e3);', '  emitIf(log, e3);\n  footstepEvent(1, 2);'), 'step-player.ts').length).toBe(1);
     expect(scan17(STEP_SAMPLE, 'step-player.ts')).toEqual([]);
+  });
+
+  // T-PLD-1 (AM-DSN-PL-1, patch PL-PLD-1): the product writes type: 'WeaponEvent' as const, which
+  // is an as expression in the syntax tree. The fixtures use the same form as the product. The
+  // names come from fragments so this file does not hold a second spelling of an event type.
+  it('T-PLD-1 ST-PL-13 reads through as const and parentheses, and still flags the rest', () => {
+    const weapon = 'Weapon' + 'Event';
+    const foot = 'Foot' + 'step';
+    const other = OTHER_EVENT_TYPES[0] ?? '';
+    expect(other.length).toBeGreaterThan(0);
+    expect(scan13('const a = { type: "' + weapon + '" as const };', 'f.ts').findings).toEqual([]);
+    expect(scan13('const a = { type: ("' + foot + '" as const) };', 'f.ts').findings).toEqual([]);
+    expect(scan13('const a = { type: ("' + weapon + '") };', 'f.ts').findings).toEqual([]);
+    // an event type that is not one of the two still counts, wrapped or not (two findings each:
+    // the object rule and the name rule)
+    expect(scan13('const a = { type: ("' + other + '" as const) };', 'f.ts').findings.length).toBe(2);
+    // a computed initializer under as const is not a string literal and must still be flagged
+    expect(scan13('const a = { type: kind as const };', 'f.ts').findings.length).toBe(1);
+    expect(scan13('const a = { type: (kind as const) };', 'f.ts').findings.length).toBe(1);
+    // the real file shapes
+    const real = 'function emitIf(l: L, e: E): void { if (e !== undefined) l.emit(e); }\n' +
+      'function w(): E { return { type: "' + weapon + '" as const, tick: 1 }; }\n' +
+      'function f(): E { return { type: "' + foot + '" as const, tick: 1 }; }';
+    expect(scan13(real, 'f.ts')).toEqual({ findings: [], emitCalls: 1 });
   });
 
   it('ST-PL-14 element access, casts, any and non-null', () => {

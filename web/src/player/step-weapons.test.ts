@@ -387,3 +387,32 @@ describe('weapon events (BR-PL-80; T-PL-61)', () => {
     expect(types.filter((t) => t === 'Footstep').length).toBeGreaterThan(0);
   });
 });
+
+// T-PLD-2 (finding F-PLD-2, residual): PlayerState keeps no last tick, so a caller that steps the
+// player twice for one tick doubles the fire cadence with no error and no event. The unit does not
+// defend itself (AM-DSN-PL-2 is not applied); the detectors belong to round-engine and
+// scenario-harness. This test pins the behaviour so that applying AM-DSN-PL-2 shows up as a
+// deliberate change: the second count would become equal to the first.
+describe('a repeated tick is not detected (T-PLD-2, F-PLD-2)', () => {
+  function heldRifleShots(callsPerTick: number): number {
+    const r = rig();
+    const ticks = 60;
+    for (let t = 0; t < ticks; t += 1) {
+      for (let c = 0; c < callsPerTick; c += 1) {
+        const input = { ...NEUTRAL_INPUT, pointerLocked: true, fireHeld: true };
+        const result = stepPlayer(r.p, input, WORLD, DEFAULT_SETTINGS, r.rng, () => r.ids++, r.log, t);
+        r.shots.push(...result.shots);
+      }
+    }
+    return r.shots.length;
+  }
+
+  it('gives 10 shots in 60 ticks with one call per tick and twice the cadence with two', () => {
+    const once = heldRifleShots(1);
+    const twice = heldRifleShots(2);
+    expect(once).toBe(10);
+    // The cadence is the rifle interval of 6 ticks; a second call per tick halves it to 3.
+    expect(twice).toBe(20);
+    expect(twice / once).toBe(2);
+  });
+});

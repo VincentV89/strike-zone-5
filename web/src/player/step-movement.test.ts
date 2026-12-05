@@ -376,3 +376,37 @@ describe('a long mixed run (BR-PL-40, BR-PL-76; T-PL-60)', () => {
     expect(r.p.yawDeg >= -180 && r.p.yawDeg < 180).toBe(true);
   });
 });
+
+// T-PLD-5 (finding F-PLD-6, security-design-player section 5): the spawn domain of 10,000 m plus
+// the longest round (a 180-tick countdown and 600 s at 60 Hz, 36,180 ticks) at the sprint cap of
+// 0.125 m per tick is 14,522.5 m, far below the 100,000 m limit of the lower units. This runs the
+// horizontal half of that arithmetic through the real moveCapsule on a 10 km corridor: no tick
+// moves more than a tick of sprint, and the total stays under 36,180 ticks of sprint.
+describe('the reach bound (F-PLD-6; T-PLD-5)', () => {
+  it('moves at most 0.125 m per tick and 4,522.5 m in 36,180 sprinting ticks', () => {
+    const TICKS = 36180;
+    const PER_TICK = 0.125;
+    const corridor = createCollisionWorld(
+      [box(-5, -1, -5000, 5, 0, 5000)],
+      box(-5, -1, -5000, 5, 20, 5000),
+    );
+    const r = rig(corridor);
+    let total = 0;
+    let worst = 0;
+    for (let t = 0; t < TICKS; t += 1) {
+      const x = r.p.pos.x;
+      const z = r.p.pos.z;
+      step(r, { moveForward: 1, sprintHeld: true });
+      const moved = Math.hypot(r.p.pos.x - x, r.p.pos.z - z);
+      if (moved > worst) worst = moved;
+      total += moved;
+    }
+    expect(worst).toBeLessThanOrEqual(PER_TICK + 1e-6);
+    expect(total).toBeLessThanOrEqual(TICKS * PER_TICK + 1e-3);
+    // Positive control: the player really sprinted (the 9-tick ramp costs under 0.5 m), so the
+    // two bounds above were evaluated near their limits and not on a stalled player.
+    expect(total).toBeGreaterThan(TICKS * PER_TICK - 5);
+    expect(worst).toBeGreaterThan(PER_TICK - 1e-6);
+    expect(Math.abs(r.p.pos.z)).toBeLessThan(5000);
+  }, 5000);
+});
