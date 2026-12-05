@@ -14,7 +14,7 @@ import { findFlankPath, findPath, nodesHiddenFrom } from '../navigation/index';
 import type { NavNode, NavPath } from '../navigation/index';
 import { BOT_CONFIG, at, pickIndex, rollBelow } from './bot-config';
 import type { MutableBot } from './bot-instance';
-import { prefillHistory, recordHistory } from './aim';
+import { mayFire, prefillHistory, recordHistory } from './aim';
 import { chestOf, distSq, eyeOf, headOf, losRay } from './perception';
 import {
   assignWaypoints,
@@ -28,9 +28,28 @@ import {
 } from './steering';
 import type { BotState, Senses, TargetReading, TickCtx } from './bot-types';
 
-/** Rays the bot may still spend in this tick (BR-BA-71). */
-function rayBudget(bot: MutableBot, tc: TickCtx): number {
-  return BOT_CONFIG.raysPerTick - (bot.rayCount - tc.rayStart);
+/**
+ * Rays the reposition search may still spend (BR-BA-71, AM-DSN-BA-1): the per-tick cap minus the
+ * rays already spent, minus the rays the fire gate may need later in the same call.
+ */
+export function repositionRayBudget(spent: number, fireGateMayRun: boolean): number {
+  const reserve = fireGateMayRun ? BOT_CONFIG.fireGateRays : 0;
+  return Math.max(0, BOT_CONFIG.raysPerTick - spent - reserve);
+}
+
+function rayBudget(bot: MutableBot, tc: TickCtx, target: TargetReading): number {
+  return repositionRayBudget(bot.rayCount - tc.rayStart, mayFire(bot, tc.tick, target));
+}
+
+/**
+ * The point a class C state looks at (AM-DSN-BA-6a, SEC-BAN-06). While the player is seen this
+ * tick the bot looks at the true position; between sightings it looks at the last known position,
+ * so facing does not reveal where a hidden player is. lastKnownPos is never null in a class C state
+ * (they are entered through a sighting); the null branch keeps the function total.
+ */
+export function facingPoint(bot: MutableBot, tc: TickCtx, target: TargetReading): Vec3 {
+  if (bot.lastSeenTick === tc.tick || bot.lastKnownPos === null) return target.pos;
+  return bot.lastKnownPos;
 }
 
 function sameNodes(a: readonly number[], b: readonly number[] | null): boolean {
@@ -43,7 +62,7 @@ function sameNodes(a: readonly number[], b: readonly number[] | null): boolean {
 
 /** Picks the nearest hidden node with a path among the first three (BR-BA-41). */
 function planCover(bot: MutableBot, tc: TickCtx, target: TargetReading): boolean {
-  bot.searchCount += 1;
+  bot.hiddenSearches += 1;
   const radius = BOT_CONFIG.cover.searchRadius;
   const hidden = nodesHiddenFrom(tc.nav, tc.world, headOf(target), bot.pos, radius);
   const tries = Math.min(hidden.length, BOT_CONFIG.cover.tries);
@@ -90,10 +109,10 @@ export function tryFlank(bot: MutableBot, tc: TickCtx, target: TargetReading): b
   bot.pathQueries += 1;
   const direct = findPath(tc.nav, bot.pos, target.pos);
   if (direct === null) return false;
-  bot.searchCount += 1;
+  bot.flankSearches += 1;
   let flank = findFlankPath(tc.nav, bot.pos, target.pos, direct, bot.rng);
   if (flank !== null && sameNodes(flank.nodes, bot.lastFlankNodes)) {
-    bot.searchCount += 1;
+    bot.flankSearches += 1;
     const again = findFlankPath(tc.nav, bot.pos, target.pos, direct, bot.rng);
     if (again !== null) flank = again;
   }
@@ -130,7 +149,7 @@ export function planReposition(bot: MutableBot, tc: TickCtx, target: TargetReadi
   if (target.ok) {
     const chest = chestOf(target);
     for (let i = 0; i < candidates.length; i++) {
-      if (rayBudget(bot, tc) < 1) break;
+      if (rayBudget(bot, tc, target) < 1) break;
       const node = at(candidates, i);
       if (losRay(bot, tc.world, eyeOf(node.pos), chest)) seen.push(node);
     }
@@ -151,12 +170,14 @@ export function engageStep(
     bot.lastSeenTick === null ? bot.stateSinceTick : Math.max(bot.lastSeenTick, bot.stateSinceTick);
   if (tc.tick - since > BOT_CONFIG.lossGraceTicks) return 'Investigate';
   if (tryCover(bot, tc, target)) return 'TakeCover';
-  if (tc.tick >= bot.nextRepositionTick) {
+  // The tactic choice runs only on a replan tick (AM-DSN-BA-2): when it is not allowed nothing here
+  // is written, drawn or searched, so a deferral has no side effect and the choice waits.
+  if (tc.replan && tc.tick >= bot.nextRepositionTick) {
     bot.nextRepositionTick = tc.tick + bot.ticks.repositionTicks;
     if (tryFlank(bot, tc, target)) return 'Flank';
     planReposition(bot, tc, target);
   }
-  const look = target.ok ? target.pos : null;
+  const look = target.ok ? facingPoint(bot, tc, target) : null;
   if (bot.route.length > 0 && bot.destination !== null) {
     bot.phase = 'repositioning';
     const moved = followRoute(bot, tc, BOT_CONFIG.pursuitSpeed, look);
@@ -207,7 +228,7 @@ export function takeCoverStep(
 ): BotState | null {
   if (bot.phase === 'moving') {
     if (tc.replan && replan(bot, tc) === 'abandon') return 'Engage';
-    const moved = followRoute(bot, tc, BOT_CONFIG.pursuitSpeed, target.ok ? target.pos : null);
+    const moved = followRoute(bot, tc, BOT_CONFIG.pursuitSpeed, target.ok ? facingPoint(bot, tc, target) : null);
     if (moved === 'abandon') return 'Engage';
     if (moved === 'moving') return null;
     clearRoute(bot);
@@ -241,7 +262,7 @@ export function takeCoverStep(
 /** One tick of Flank (BR-BA-44). Routine replans are skipped: a replan would find the direct route. */
 export function flankStep(bot: MutableBot, tc: TickCtx, target: TargetReading): BotState | null {
   if (tc.tick - bot.flankStartTick >= BOT_CONFIG.flank.maxTicks) return 'Engage';
-  const moved = followRoute(bot, tc, BOT_CONFIG.pursuitSpeed, target.ok ? target.pos : null);
+  const moved = followRoute(bot, tc, BOT_CONFIG.pursuitSpeed, target.ok ? facingPoint(bot, tc, target) : null);
   return moved === 'moving' ? null : 'Engage';
 }
 
@@ -276,7 +297,7 @@ function farthestUnused(
 export function planRetreat(bot: MutableBot, tc: TickCtx, target: TargetReading): boolean {
   const away = target.ok ? target.pos : bot.pos;
   const attacker = target.ok ? headOf(target) : eyeOf(bot.pos);
-  bot.searchCount += 1;
+  bot.hiddenSearches += 1;
   const radius = BOT_CONFIG.retreat.searchRadius;
   const hidden = nodesHiddenFrom(tc.nav, tc.world, attacker, bot.pos, radius);
   const used: number[] = [];

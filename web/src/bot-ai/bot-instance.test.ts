@@ -51,7 +51,7 @@ const FIELDS = [
   'exposedTicks', 'safeTicks', 'coverRepositions',
   'flankGoal', 'flankStartTick', 'lastFlankNodes', 'retreatUsed', 'retreatStartTick', 'unseenTicks',
   'damagedSinceStep', 'weapon', 'shots', 'rng', 'lastTick', 'stepping', 'probed',
-  'planCount', 'pathQueries', 'rayCount', 'searchCount', 'gateRejects',
+  'planCount', 'pathQueries', 'rayCount', 'hiddenSearches', 'flankSearches', 'gateRejects',
 ];
 
 describe('createBot (BR-BA-05, BR-BA-07, GT-BA-1)', () => {
@@ -259,21 +259,22 @@ describe('outbox, views and counters (BR-BA-59, D-BA-31, D-BA-32)', () => {
     const foreign = { id: 'f', kind: 'bot', health: 10, armor: 0, alive: false, volumes: () => ({}), applyDamage: () => undefined };
     expect(botView(foreign as never)).toMatchObject({ id: 'f', state: 'Dead', alive: false });
     expect(botView({ ...foreign, alive: true } as never).state).toBe('Patrol');
-    expect(debugCounters(foreign as never)).toEqual({ planCount: 0, pathQueries: 0, rayCount: 0, searchCount: 0, gateRejects: 0 });
+    expect(debugCounters(foreign as never)).toEqual({ planCount: 0, pathQueries: 0, rayCount: 0, hiddenSearches: 0, flankSearches: 0, gateRejects: 0 });
     expect(brain(foreign as never)).toBeNull();
   });
 
-  it('debugCounters reads the five test counters as a frozen copy', () => {
+  it('debugCounters reads the six test counters as a frozen copy', () => {
     const bot = createBot(init());
     const b = brain(bot);
     if (b === null) return;
     b.planCount = 1;
     b.pathQueries = 2;
     b.rayCount = 3;
-    b.searchCount = 4;
+    b.hiddenSearches = 4;
+    b.flankSearches = 6;
     b.gateRejects = 5;
     const c = debugCounters(bot);
-    expect(c).toEqual({ planCount: 1, pathQueries: 2, rayCount: 3, searchCount: 4, gateRejects: 5 });
+    expect(c).toEqual({ planCount: 1, pathQueries: 2, rayCount: 3, hiddenSearches: 4, flankSearches: 6, gateRejects: 5 });
     expect(Object.isFrozen(c)).toBe(true);
   });
 

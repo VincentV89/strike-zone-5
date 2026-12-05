@@ -10,7 +10,7 @@ import { debugCounters } from './bot-instance';
 import { isBoundedPoint } from './perception';
 import { requireBoundedPosition, turnOnSpot, turnToward } from './steering';
 import { InvariantError } from '../sim-core/index';
-import { EventLog, createRng } from '../sim-core/index';
+import { EventLog } from '../sim-core/index';
 import type { Aabb, SimEvent, Vec3 } from '../sim-core/index';
 import { COLLISION_CONFIG, createCollisionWorld } from '../world-collision/index';
 import type { CollisionWorld } from '../world-collision/index';

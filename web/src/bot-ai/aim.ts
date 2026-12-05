@@ -71,6 +71,21 @@ export function perturbAim(bot: MutableBot, axis: Vec3): Vec3 {
   return ok ? v : axis;
 }
 
+/** The two time terms of the fire gate: the reaction delay has passed and no burst pause runs (D-BA-12). */
+export function fireDue(bot: MutableBot, tick: number): boolean {
+  const contact = bot.contactTick === null ? tick : bot.contactTick;
+  return tick >= contact + bot.ticks.reactionTicks && tick >= bot.pauseUntilTick;
+}
+
+/**
+ * True when the fire gate may spend rays on this tick: a readable target, the time terms and a
+ * weapon that will shoot. Conservative on purpose: range, field of view and the aim length are not
+ * tested, so a true answer reserves rays that the gate may not need (AM-DSN-BA-1, BR-BA-71).
+ */
+export function mayFire(bot: MutableBot, tick: number, target: TargetReading): boolean {
+  return target.ok && fireDue(bot, tick) && willShoot(bot.weapon);
+}
+
 /**
  * The fire gate (D-BA-12), cheap terms first, then the shot predicate, then the usable aim, then
  * the rays. `eye` is the bot eye after this tick's movement. Draws 24 numbers only when the
@@ -83,8 +98,7 @@ export function decideFire(
   eye: Vec3,
 ): FireDecision {
   if (!target.ok) return NO_FIRE;
-  const contact = bot.contactTick === null ? tc.tick : bot.contactTick;
-  if (tc.tick < contact + bot.ticks.reactionTicks || tc.tick < bot.pauseUntilTick) return NO_FIRE;
+  if (!fireDue(bot, tc.tick)) return NO_FIRE;
   const chest = chestOf(target);
   const range = BOT_CONFIG.sightRange;
   if (!(distSq(eye, chest) <= range * range)) return NO_FIRE;

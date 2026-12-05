@@ -3,22 +3,29 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Rng } from '../sim-core/index';
-import { BOT_CONFIG } from './bot-config';
+import { BOT_CONFIG, DIFFICULTY_TICKS } from './bot-config';
 import { debugCounters } from './bot-instance';
+import { decideFire, fireDue, mayFire } from './aim';
+import { facingPoint, repositionRayBudget } from './tactics';
 import { isEdge, retreatDue, transition } from './fsm';
-import { NO_TARGET } from './perception';
+import { NO_TARGET, readTarget } from './perception';
 import { BOT_STATES } from './bot-types';
 import type { BotState } from './bot-types';
 import { EventLog, createRng } from '../sim-core/index';
 import type { Aabb, SimEvent, Vec3 } from '../sim-core/index';
-import { COLLISION_CONFIG, createCollisionWorld } from '../world-collision/index';
+import { COLLISION_CONFIG, createCollisionWorld, hasLineOfSight } from '../world-collision/index';
 import type { CollisionWorld } from '../world-collision/index';
 import { NAV_CONFIG, buildNavGraph } from '../navigation/index';
 import type { NavGraph } from '../navigation/index';
-import { createBot, stepBot } from './index';
+import { botView, createBot, drainShots, stepBot } from './index';
 import type { BotContext, BotInstance, BotMode, BotView, DifficultyId, NoiseEvent } from './index';
 import { brain } from './bot-instance';
+import { buildMapRuntime, getMap } from '../maps/index';
 import type { MutableBot } from './bot-instance';
+import type { WeaponState } from '../weapons/index';
+
+// The weapon fields are read-only in the published type; the tests build states directly.
+type Writable<T> = { -readonly [K in keyof T]: T[K] };
 
 // ---- fixture: a floor, a building in the middle and a ring of nodes around it ----
 const box = (a: number, b: number, c: number, d: number, e: number, f: number): Aabb => ({
@@ -216,7 +223,8 @@ describe('cover (BR-BA-40 to BR-BA-42, D-BA-16, D-BA-17)', () => {
     expect(mb(b).destination).toEqual(v(-6, 0, 6));
     expect(mb(b).phase).toBe('moving');
     expect(mb(b).coverRollLockoutUntil).toBe(r.tick - 1 + BOT_CONFIG.cover.rollLockoutTicks);
-    expect(debugCounters(b).searchCount).toBe(1);
+    expect(debugCounters(b).hiddenSearches).toBe(1);
+    expect(debugCounters(b).flankSearches).toBe(0);
     expect(mb(b).damagedSinceStep).toBe(false);
   });
 
@@ -350,7 +358,8 @@ describe('flank and reposition (BR-BA-38, BR-BA-43, BR-BA-44, D-BA-15, D-BA-18)'
     const goal = mb(b).flankGoal ?? v(0, 0, 0);
     // The route stops at least 8 m of path short of the player.
     expect(Math.hypot(goal.x - 8, goal.z - 0)).toBeGreaterThan(5);
-    expect(debugCounters(b).searchCount).toBeGreaterThanOrEqual(1);
+    expect(debugCounters(b).flankSearches).toBeGreaterThanOrEqual(1);
+    expect(debugCounters(b).hiddenSearches).toBe(0);
     expect(mb(b).nextRepositionTick).toBe(r.tick - 1 + 120);
   });
 
@@ -371,7 +380,8 @@ describe('flank and reposition (BR-BA-38, BR-BA-43, BR-BA-44, D-BA-15, D-BA-18)'
     const { r, b } = engaged('hard', fixedRng(0.9));
     step(r, b);
     expect(mb(b).state).toBe('Engage');
-    expect(debugCounters(b).searchCount).toBe(0);
+    expect(debugCounters(b).flankSearches).toBe(0);
+    expect(debugCounters(b).hiddenSearches).toBe(0);
     expect(edges(r)).toEqual(['Patrol>Engage']);
   });
 
@@ -425,6 +435,9 @@ describe('retreat (BR-BA-23, BR-BA-45, BR-BA-46, D-BA-19)', () => {
     expect(mb(b).state).toBe('Retreat');
     const dest = mb(b).destination;
     expect(dest).not.toBeNull();
+    // The retreat destination search is a hidden-node search, not a flank search (AM-DSN-BA-3).
+    expect(debugCounters(b).hiddenSearches).toBe(1);
+    expect(debugCounters(b).flankSearches).toBe(0);
     // Hidden from the player at (8, 0) by the building: x below zero and within 30 m.
     expect((dest?.x ?? 99) < 0).toBe(true);
     // The bot runs out of sight: the player cannot be seen after arrival.
@@ -517,5 +530,364 @@ describe('out of combat and the retreat check by state', () => {
     run(r, b, 30);
     expect(mb(b).state).toBe('Patrol');
     expect(mb(b).lastSeenTick).toBeNull();
+  });
+});
+
+describe('the ray reserve of the local reposition (BR-BA-71, AM-DSN-BA-1, T-BAD-1, T-BAD-3)', () => {
+  it('T-BAD-3 repositionRayBudget is never negative and leaves room for the fire gate whenever it may run', () => {
+    for (let spent = 0; spent <= 6; spent++) {
+      for (const may of [false, true]) {
+        const budget = repositionRayBudget(spent, may);
+        expect(budget, 'spent ' + spent + ' may ' + may).toBeGreaterThanOrEqual(0);
+        if (spent > BOT_CONFIG.raysPerTick) expect(budget).toBe(0);
+        // A positive budget never eats into the reserve: spent + budget + reserve is exactly the cap.
+        const reserve = may ? BOT_CONFIG.fireGateRays : 0;
+        if (budget > 0) expect(spent + budget + reserve).toBe(BOT_CONFIG.raysPerTick);
+        else expect(spent + reserve).toBeGreaterThanOrEqual(BOT_CONFIG.raysPerTick);
+      }
+    }
+    // mayFire needs a readable target: a dead player (not ok) never reserves rays.
+    const idle = spawn('b', 8, 0, 'hard', 5);
+    // Every other term holds (contact long ago, no pause, ready rifle), so only the target decides.
+    mb(idle).contactTick = 0;
+    expect(mayFire(mb(idle), 1000, NO_TARGET)).toBe(false);
+    expect(mayFire(mb(idle), 1000, readTarget({ id: 'player', alive: false, pos: v(24, 0, 0), height: 1.8, radius: 0.35 }))).toBe(false);
+    // Readable target with the same bot: true.
+    expect(mayFire(mb(idle), 1000, readTarget({ id: 'player', alive: true, pos: v(24, 0, 0), height: 1.8, radius: 0.35 }))).toBe(true);
+    expect(repositionRayBudget(0, false)).toBe(4);
+    expect(repositionRayBudget(0, true)).toBe(2);
+    expect(repositionRayBudget(2, true)).toBe(0);
+    expect(BOT_CONFIG.fireGateRays).toBe(2);
+  });
+
+  it('T-BAD-1 the fire gate never spends a ray on a tick on which mayFire is false (5,760 states)', () => {
+    const player = (x: number, z: number): Rig['player'] => ({ id: 'player', alive: true, pos: v(x, 0, z), height: 1.8, radius: 0.35 });
+    const spots: ReadonlyArray<readonly [number, number]> = [[24, 0], [57, 0], [58.2, 0], [-24, 0], [-58, 30]];
+    const facings = [v(1, 0, 0), v(0, 0, 1), v(-1, 0, 0)];
+    const shared = makeRig();
+    let states = 0;
+    let spentWhileFalse = 0;
+    let spent = 0;
+    let mayAndNone = 0;
+    let mayTrue = 0;
+    for (const difficulty of ['easy', 'hard'] as const) {
+      for (const contact of [null, 1000 - DIFFICULTY_TICKS[difficulty].reactionTicks, 1000 - DIFFICULTY_TICKS[difficulty].reactionTicks + 1]) {
+        for (const pause of [0, 1001]) {
+          for (const phase of ['ready', 'reloading'] as const) {
+            for (const phaseTicks of [0, 3]) {
+              for (const cooldown of [0, 2]) {
+                for (const magazine of [0, 5]) {
+                  for (const reserve of [0, 10]) {
+                    for (const facing of facings) {
+                      for (const [px, pz] of spots) {
+                        const r = shared;
+                        r.player = player(px, pz);
+                        const bot = spawn('b', 8, 0, difficulty, 5);
+                        const m = mb(bot);
+                        m.state = 'Engage';
+                        m.contactTick = contact;
+                        m.pauseUntilTick = pause;
+                        const w = m.weapon as Writable<WeaponState>;
+                        w.phase = phase;
+                        w.phaseTicks = phaseTicks;
+                        w.cooldownTicks = cooldown;
+                        w.magazine = magazine;
+                        w.reserve = reserve;
+                        m.facing = facing;
+                        const target = readTarget(r.player);
+                        const tc = {
+                          tick: 1000, log: r.log, world: r.world, nav: r.nav, nextShotId: () => 0, noises: [], others: undefined,
+                          perceive: true, replan: true, rayStart: m.rayCount,
+                        };
+                        const may = mayFire(m, 1000, target);
+                        const before = m.rayCount;
+                        decideFire(m, tc, target, { x: m.pos.x, y: m.pos.y + 1.65, z: m.pos.z });
+                        const delta = m.rayCount - before;
+                        states += 1;
+                        if (delta > 0 && !may) spentWhileFalse += 1;
+                        if (delta > 0) spent += 1;
+                        if (may) mayTrue += 1;
+                        if (may && delta === 0) mayAndNone += 1;
+                        expect(fireDue(m, 1000) || !may).toBe(true);
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(states).toBe(5760);
+    expect(spentWhileFalse).toBe(0);
+    // Both sides of the predicate were evaluated: some states spent rays, some may-fire states did not.
+    expect(spent).toBeGreaterThanOrEqual(20);
+    expect(mayTrue).toBeGreaterThanOrEqual(20);
+    expect(mayAndNone).toBeGreaterThanOrEqual(20);
+  }, 30000);
+});
+
+// ---- roster flank proxy and replan gate (AM-DSN-BA-2; T-BAN-9, T-BAN-11, T-BAD-4, T-BAD-8) ----
+// Fixture of security-design appendix A.3: 20 Hard bots on the line-of-sight nodes of the player
+// spawn of Desert Compound that sees the most nodes, 1,800 ticks, the director's schedule written
+// inline (no import): bot i perceives when (tick + i) mod 6 is 0 and replans when (tick + i) mod 30
+// is 0. The damage schedule M2 hits 12 different bots, 3 damage every 10 ticks in the first 120 of
+// every 200.
+type Schedule = 'staggered' | 'aligned' | 'never';
+
+interface RosterRun {
+  readonly maxFlankPerTick: number;
+  readonly maxHiddenPerTick: number;
+  readonly maxReplanBotsPerTick: number;
+  readonly flank: number;
+  readonly hidden: number;
+  readonly shots: number;
+  readonly engaged: number;
+  readonly gateRejects: number;
+}
+
+function runRoster(seed: number, schedule: Schedule): RosterRun {
+  const runtime = buildMapRuntime(getMap('desert-compound'));
+  const sees = (spawn: Vec3): Vec3[] =>
+    runtime.graph.nodes
+      .filter((n) => {
+        const d = Math.hypot(n.pos.x - spawn.x, n.pos.z - spawn.z);
+        return d >= 8 && d <= 40 && hasLineOfSight(runtime.world, v(n.pos.x, n.pos.y + 1.65, n.pos.z), v(spawn.x, spawn.y + 0.9, spawn.z));
+      })
+      .map((n) => n.pos);
+  const spawns = runtime.def.playerSpawns.map((p) => ({ p, ns: sees(p.pos) }));
+  const best = spawns.reduce((a, b) => (b.ns.length > a.ns.length ? b : a));
+  const player = { id: 'player', alive: true, pos: best.p.pos, height: 1.8, radius: 0.35 };
+  const log = new EventLog();
+  let shotIds = 0;
+  const bots = Array.from({ length: 20 }, (_, i) => {
+    const at = best.ns[i % best.ns.length] ?? v(0, 0, 0);
+    const lap = Math.floor(i / best.ns.length);
+    const pos = v(at.x + 0.9 * lap, at.y, at.z);
+    const facing = v(player.pos.x - pos.x, 0, player.pos.z - pos.z);
+    const len = Math.hypot(facing.x, facing.z) || 1;
+    return createBot({
+      id: 'bot-' + String(i + 1).padStart(2, '0'),
+      spawn: { pos, facing: v(facing.x / len, 0, facing.z / len) },
+      difficulty: 'hard',
+      rng: createRng(seed * 1000).fork('bot:' + i),
+    });
+  });
+  let maxFlank = 0;
+  let maxHidden = 0;
+  let maxReplan = 0;
+  let flank = 0;
+  let hidden = 0;
+  let shots = 0;
+  const engaged = new Set<number>();
+  for (let t = 0; t < 1800; t++) {
+    log.drain();
+    if (t % 10 === 0 && t % 200 < 120) bots[Math.floor(t / 10) % 20]?.applyDamage(3, 0);
+    const others = bots.map((b) => botView(b));
+    let tickFlank = 0;
+    let tickHidden = 0;
+    let replanBots = 0;
+    for (const [i, bot] of bots.entries()) {
+      const k = schedule === 'aligned' ? 0 : i;
+      const perceive = (t + k) % 6 === 0;
+      const replan = schedule !== 'never' && (t + k) % 30 === 0;
+      if (replan) replanBots += 1;
+      const before = debugCounters(bot);
+      stepBot(bot, { world: runtime.world, nav: runtime.graph, player, noises: [], tick: t, log, nextShotId: () => shotIds++, others }, { perceive, replan });
+      const after = debugCounters(bot);
+      tickFlank += after.flankSearches - before.flankSearches;
+      tickHidden += after.hiddenSearches - before.hiddenSearches;
+      shots += drainShots(bot).length;
+      if (mb(bot).state === 'Engage') engaged.add(i);
+    }
+    maxFlank = Math.max(maxFlank, tickFlank);
+    maxHidden = Math.max(maxHidden, tickHidden);
+    maxReplan = Math.max(maxReplan, replanBots);
+    flank += tickFlank;
+    hidden += tickHidden;
+  }
+  const gateRejects = bots.reduce((n, b) => n + debugCounters(b).gateRejects, 0);
+  return { maxFlankPerTick: maxFlank, maxHiddenPerTick: maxHidden, maxReplanBotsPerTick: maxReplan, flank, hidden, shots, engaged: engaged.size, gateRejects };
+}
+
+describe('the replan gate on a mass sighting (AM-DSN-BA-2; T-BAN-9, T-BAD-4, T-BAD-8)', () => {
+  it('T-BAN-9 and T-BAD-4 staggered schedule: at most one replanning bot and two flank searches per tick', () => {
+    const runs = [1, 2, 3, 4, 5].map((seed) => runRoster(seed, 'staggered'));
+    let total = 0;
+    for (const run of runs) {
+      expect(run.maxReplanBotsPerTick).toBeLessThanOrEqual(1);
+      expect(run.maxFlankPerTick).toBeLessThanOrEqual(2);
+      expect(run.flank).toBeGreaterThanOrEqual(20);
+      expect(run.engaged).toBeGreaterThanOrEqual(10);
+      expect(run.gateRejects).toBe(0);
+      total += run.flank;
+    }
+    expect(total).toBeGreaterThanOrEqual(100);
+  }, 30000);
+
+  it('T-BAN-9 and T-BAD-4 aligned control: every bot replanning on one tick does show 3 or more flank searches', () => {
+    const runs = [1, 2, 3, 4, 5].map((seed) => runRoster(seed, 'aligned'));
+    expect(Math.max(...runs.map((run) => run.maxFlankPerTick))).toBeGreaterThanOrEqual(3);
+    expect(Math.max(...runs.map((run) => run.maxReplanBotsPerTick))).toBe(20);
+  }, 30000);
+
+  it('T-BAD-4 a producer that never sets replan gives no flank search and no hidden-node search from tactic choice, and the bots still shoot', () => {
+    const runs = [1, 2, 3].map((seed) => runRoster(seed, 'never'));
+    for (const run of runs) {
+      expect(run.flank).toBe(0);
+      expect(run.shots).toBeGreaterThanOrEqual(1000);
+    }
+  }, 30000);
+
+  it('T-BAD-8 hidden-node searches stay at most 3 per roster tick under the staggered schedule', () => {
+    const runs = [1, 2, 3].map((seed) => runRoster(seed, 'staggered'));
+    for (const run of runs) expect(run.maxHiddenPerTick).toBeLessThanOrEqual(3);
+    expect(runs.reduce((n, run) => n + run.hidden, 0)).toBeGreaterThanOrEqual(60);
+  }, 30000);
+});
+
+describe('the replan gate on one bot (AM-DSN-BA-2; T-BAN-11, T-BAN-12)', () => {
+  // Bot west of the building, player behind it to the east, so a flank route exists.
+  function engagedDue(difficulty: DifficultyId, rng: Rng): { r: Rig; b: BotInstance } {
+    const r = makeRig();
+    r.player.pos = v(-5, 0, 0);
+    const b = createBot({ id: 'b', spawn: { pos: v(-8, 0, 0), facing: v(1, 0, 0) }, difficulty, rng });
+    run(r, b, 2);
+    expect(mb(b).state).toBe('Engage');
+    r.player.pos = v(8, 0, 0);
+    mb(b).nextRepositionTick = r.tick;
+    return { r, b };
+  }
+
+  it('T-BAN-11 a due choice without replan changes nothing and draws nothing; the next replan tick runs it', () => {
+    const base = createRng(77);
+    const draws = { next: 0, nextInt: 0, nextGaussian: 0 };
+    const rng: Rng = {
+      next: () => ((draws.next += 1), 0.1),
+      nextInt: () => ((draws.nextInt += 1), 0),
+      nextGaussian: () => ((draws.nextGaussian += 1), base.nextGaussian()),
+      fork: (label: string) => base.fork(label),
+    };
+    const { r, b } = engagedDue('hard', rng);
+    const due = mb(b).nextRepositionTick;
+    const before = debugCounters(b);
+    const drawsBefore = { ...draws };
+    const edgesBefore = edges(r).length;
+    // Several ticks past due with replan false: the choice is deferred, with no side effect.
+    for (let i = 0; i < 5; i++) step(r, b, mode(false, false));
+    const after = debugCounters(b);
+    expect(mb(b).state).toBe('Engage');
+    expect(edges(r).length).toBe(edgesBefore);
+    expect(after.flankSearches).toBe(before.flankSearches);
+    expect(after.pathQueries).toBe(before.pathQueries);
+    expect(after.hiddenSearches).toBe(before.hiddenSearches);
+    // The only draws are the 24 aim-error draws of a held trigger, none from the tactic choice.
+    expect(draws.next).toBe(drawsBefore.next);
+    expect(draws.nextInt).toBe(drawsBefore.nextInt);
+    expect(mb(b).nextRepositionTick).toBe(due);
+    // The next call with replan true takes the choice in that very call.
+    step(r, b, mode(false, true));
+    expect(mb(b).state).toBe('Flank');
+    expect(debugCounters(b).flankSearches).toBeGreaterThan(before.flankSearches);
+    expect(mb(b).nextRepositionTick).toBe(r.tick - 1 + 120);
+  });
+
+  it('T-BAN-12 (req-ai-engage AC3) a Normal bot changes position within 300 ticks of Engage entry for every replan phase and period (130 engagements)', () => {
+    let engagements = 0;
+    let worst = 0;
+    for (const period of [60, 40, 30]) {
+      for (let phase = 0; phase < period; phase++) {
+        const r = makeRig();
+        r.player.pos = v(-5, 0, 0);
+        const b = createBot({ id: 'b', spawn: { pos: v(-8, 0, 0), facing: v(1, 0, 0) }, difficulty: 'normal', rng: createRng(1000 + phase) });
+        let start = { ...mb(b).pos };
+        let entry = -1;
+        let moved = -1;
+        for (let t = 0; t < 600; t++) {
+          step(r, b, mode(t % 6 === 0, (t + phase) % period === 0));
+          // Movement is measured from the position at Engage entry, not from the spawn.
+          if (entry < 0 && mb(b).state === 'Engage') {
+            entry = t;
+            start = { ...mb(b).pos };
+          }
+          if (entry >= 0 && moved < 0 && Math.hypot(mb(b).pos.x - start.x, mb(b).pos.z - start.z) > 0.05) moved = t;
+        }
+        expect(entry, 'period ' + period + ' phase ' + phase).toBeGreaterThanOrEqual(0);
+        if (moved >= 0) {
+          engagements += 1;
+          worst = Math.max(worst, moved - entry);
+        }
+      }
+    }
+    // Every replan phase of every period is evaluated: 60 + 40 + 30 engagements.
+    expect(engagements).toBe(130);
+    expect(worst).toBeLessThanOrEqual(300);
+  }, 30000);
+});
+
+describe('facing in the combat states while the player is hidden (SEC-BAN-06, AM-DSN-BA-6a; T-BAN-3b)', () => {
+  it('facingPoint is the true position on the tick of a sighting and the last known position otherwise', () => {
+    const b = mb(spawn('b', 8, 0, 'hard', 5));
+    const target = readTarget({ id: 'player', alive: true, pos: v(24, 0, 0), height: 1.8, radius: 0.35 });
+    const tc = (tick: number): Parameters<typeof facingPoint>[1] => ({
+      tick, log: new EventLog(), world: makeRig().world, nav: makeRig().nav, nextShotId: () => 0, noises: [], others: undefined,
+      perceive: true, replan: true, rayStart: 0,
+    });
+    b.lastKnownPos = v(1, 0, 2);
+    b.lastSeenTick = 10;
+    expect(facingPoint(b, tc(10), target)).toEqual(v(24, 0, 0));
+    expect(facingPoint(b, tc(11), target)).toEqual(v(1, 0, 2));
+    b.lastKnownPos = null;
+    expect(facingPoint(b, tc(11), target)).toEqual(v(24, 0, 0));
+  });
+
+  // The two hidden positions are more than 50 m from every position of the bot, so neither can be
+  // sighted; the facing of a walking bot must not tell them apart.
+  const HIDDEN: readonly Vec3[] = [v(58, 0, 58), v(-58, 0, 58)];
+
+  function facings(build: () => { r: Rig; b: BotInstance }, expectState: BotState, ticks: number): string[][] {
+    return HIDDEN.map((to) => {
+      const { r, b } = build();
+      expect(mb(b).state).toBe(expectState);
+      r.player.pos = to;
+      const out: string[] = [];
+      let inState = 0;
+      for (let i = 0; i < ticks; i++) {
+        step(r, b, mode(false, false));
+        if (mb(b).state === expectState) inState += 1;
+        out.push(JSON.stringify(mb(b).facing));
+      }
+      // The premise: the bot kept walking in the state under test for most of the window.
+      expect(inState).toBeGreaterThanOrEqual(ticks - 5);
+      return out;
+    });
+  }
+
+  it('T-BAN-3b TakeCover: the facing of a bot walking to cover is equal for two hidden positions', () => {
+    const [a, b] = facings(() => {
+      const { r, b } = setup('normal', fixedRng(0.4));
+      run(r, b, 3);
+      b.applyDamage(10, 0);
+      step(r, b);
+      return { r, b };
+    }, 'TakeCover', 30);
+    expect(a).toEqual(b);
+    expect(new Set(a).size).toBeGreaterThan(1);
+  });
+
+  it('T-BAN-3b Flank: the facing of a bot walking a flank route is equal for two hidden positions', () => {
+    const [a, b] = facings(() => {
+      const r = makeRig();
+      r.player.pos = v(-5, 0, 0);
+      const bot = createBot({ id: 'b', spawn: { pos: v(-8, 0, 0), facing: v(1, 0, 0) }, difficulty: 'hard', rng: fixedRng(0.1) });
+      run(r, bot, 2);
+      r.player.pos = v(8, 0, 0);
+      mb(bot).nextRepositionTick = r.tick;
+      step(r, bot);
+      return { r, b: bot };
+    }, 'Flank', 30);
+    expect(a).toEqual(b);
+    expect(new Set(a).size).toBeGreaterThan(1);
   });
 });
