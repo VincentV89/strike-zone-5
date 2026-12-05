@@ -255,10 +255,12 @@ describe('hasLineOfSight (BR-WN-L1, L2, L4, T-WN-14, T-WN-15)', () => {
 describe('no-sight proof over the four height pairs (T-WN-76, rule V2)', () => {
   const HEIGHTS: readonly number[] = [0.9, 1.65];
   // Every pair of heights; one pair that sees is enough to deny a "no sight" claim.
+  let evaluatedPairs = 0;
   function seenPairs(w: CollisionWorld, a: Vec3, b: Vec3): number {
     let seen = 0;
     for (const ha of HEIGHTS) {
       for (const hb of HEIGHTS) {
+        evaluatedPairs += 1;
         if (hasLineOfSight(w, v(a.x, a.y + ha, a.z), v(b.x, b.y + hb, b.z))) seen += 1;
       }
     }
@@ -273,6 +275,8 @@ describe('no-sight proof over the four height pairs (T-WN-76, rule V2)', () => {
     expect(seenPairs(walled, a, b)).toBe(0);
     // Negative control: the same four evaluations on open ground see.
     expect(seenPairs(open, a, b)).toBe(4);
+    // Both proofs evaluated all four height pairs (a proof of zero pairs would pass vacuously).
+    expect(evaluatedPairs).toBe(8);
   });
 
   it('a 1.2 m crate hides the low sample ray only, so the proof must count the high pair as sight', () => {

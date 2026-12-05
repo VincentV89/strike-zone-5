@@ -524,7 +524,7 @@ describe('T-WN-73: real-size flank properties', () => {
     }
     expect(pairs).toBe(150);
     expect(oracleYes).toBeGreaterThan(30);
-    expect(oracleNo).toBeGreaterThanOrEqual(0);
+    expect(oracleYes + oracleNo).toBe(150);
     expect(maxShared).toBeLessThan(0.5);
   }, 60000);
 
@@ -533,6 +533,7 @@ describe('T-WN-73: real-size flank properties', () => {
     const rng = createRng(99);
     let tried = 0;
     let differed = 0;
+    let repeatedWithoutAvoid = 0;
     for (let attempt = 0; attempt < 600 && tried < 40; attempt += 1) {
       const a = nodes[Math.floor(rng.next() * nodes.length)] as NavNode;
       const b = nodes[Math.floor(rng.next() * nodes.length)] as NavNode;
@@ -541,6 +542,9 @@ describe('T-WN-73: real-size flank properties', () => {
       const first = findFlankPath(g, a.pos, b.pos, d, createRng(attempt));
       if (first === null) continue;
       tried += 1;
+      // Control: without `avoid` the second draw may repeat the first route (the hazard of AC2).
+      const control = findFlankPath(g, a.pos, b.pos, d, createRng(attempt + 100000));
+      if (control !== null && control.nodes.join(',') === first.nodes.join(',')) repeatedWithoutAvoid += 1;
       const second = findFlankPath(g, a.pos, b.pos, d, createRng(attempt + 100000), [first]);
       if (second !== null) {
         expect(second.nodes.join(',')).not.toBe(first.nodes.join(','));
@@ -549,5 +553,7 @@ describe('T-WN-73: real-size flank properties', () => {
     }
     expect(tried).toBeGreaterThanOrEqual(20);
     expect(differed).toBeGreaterThanOrEqual(10);
+    // The control shows the test can fail: without `avoid` some pairs repeat their first flank.
+    expect(repeatedWithoutAvoid).toBeGreaterThan(0);
   }, 60000);
 });

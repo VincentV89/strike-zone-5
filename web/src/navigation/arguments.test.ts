@@ -231,6 +231,7 @@ describe('barrel (T-WN-40)', () => {
 function counted(
   value: Vec3,
   flipAfter: number,
+  bad: number,
 ): { readonly obj: Vec3; readonly reads: Record<'x' | 'y' | 'z', number> } {
   const reads = { x: 0, y: 0, z: 0 };
   const obj = {} as Record<'x' | 'y' | 'z', number>;
@@ -239,7 +240,7 @@ function counted(
       enumerable: true,
       get: () => {
         reads[key] += 1;
-        return reads[key] > flipAfter ? NaN : value[key];
+        return reads[key] > flipAfter ? bad : value[key];
       },
     });
   }
@@ -282,11 +283,11 @@ describe('one-read snapshots of first-party points (AM-DSN-WN-1, T-WND-1, T-WND-
     },
   ];
 
-  function runCase(c: PointCase, flipAfter: number) {
+  function runCase(c: PointCase, flipAfter: number, bad: number) {
     const args: Record<string, Vec3> = {};
     const reads: Record<string, Record<'x' | 'y' | 'z', number>> = {};
     for (const [name, value] of Object.entries(c.points)) {
-      const made = counted(value, flipAfter);
+      const made = counted(value, flipAfter, bad);
       args[name] = made.obj;
       reads[name] = made.reads;
     }
@@ -298,16 +299,16 @@ describe('one-read snapshots of first-party points (AM-DSN-WN-1, T-WND-1, T-WND-
   }
 
   it('has a path, a flank route and a node for the fixtures, so the comparison is not empty', () => {
-    expect((runCase(CASES[0] as PointCase, Infinity).result as NavPath | null)?.nodes.length).toBeGreaterThan(0);
-    expect(runCase(CASES[1] as PointCase, Infinity).result).toBeGreaterThanOrEqual(0);
-    expect(runCase(CASES[2] as PointCase, Infinity).result).not.toBeNull();
-    expect(Array.isArray(runCase(CASES[3] as PointCase, Infinity).result)).toBe(true);
+    expect((runCase(CASES[0] as PointCase, Infinity, NaN).result as NavPath | null)?.nodes.length).toBeGreaterThan(0);
+    expect(runCase(CASES[1] as PointCase, Infinity, NaN).result).toBeGreaterThanOrEqual(0);
+    expect(runCase(CASES[2] as PointCase, Infinity, NaN).result).not.toBeNull();
+    expect(Array.isArray(runCase(CASES[3] as PointCase, Infinity, NaN).result)).toBe(true);
   });
 
   it('reads every coordinate of every point exactly once (T-WND-1)', () => {
     let evaluated = 0;
     for (const c of CASES) {
-      const out = runCase(c, Infinity);
+      const out = runCase(c, Infinity, NaN);
       expect(out.threw, c.name).toBeUndefined();
       for (const [arg, fields] of Object.entries(out.reads)) {
         for (const axis of ['x', 'y', 'z'] as const) {
@@ -319,23 +320,45 @@ describe('one-read snapshots of first-party points (AM-DSN-WN-1, T-WND-1, T-WND-
     expect(evaluated).toBe(21);
   });
 
-  it('a getter that turns NaN after K reads changes nothing for K of 1 or more and never gives a non-finite result (T-WND-2)', () => {
+  it('flip after N reads, N = 0 to 14, bad values NaN and 1e300: an InvariantError or the plain result (T-WND-2)', () => {
     let evaluated = 0;
+    let threw = 0;
+    let equal = 0;
     for (const c of CASES) {
-      const base = runCase(c, Infinity);
-      for (const flipAfter of [0, 1, 2, 3, 5, 80]) {
-        const flipped = runCase(c, flipAfter);
-        const label = c.name + ' flip after ' + flipAfter;
-        if (flipped.threw !== undefined) {
-          expect(flipped.threw, label).toBeInstanceOf(InvariantError);
-          expect(flipAfter, label + ' throws only when the first read is bad').toBe(0);
-        } else {
-          expect(allFinite(flipped.result), label).toBe(true);
-          if (flipAfter >= 1) expect(flipped.result, label).toEqual(base.result);
+      const base = runCase(c, Infinity, NaN);
+      for (const bad of [NaN, 1e300]) {
+        for (let flipAfter = 0; flipAfter <= 14; flipAfter += 1) {
+          const flipped = runCase(c, flipAfter, bad);
+          const label = c.name + ' flip after ' + flipAfter + ' to ' + bad;
+          if (flipped.threw !== undefined) {
+            expect(flipped.threw, label).toBeInstanceOf(InvariantError);
+            expect(flipAfter, label + ' throws only when the first read is bad').toBe(0);
+            threw += 1;
+          } else {
+            expect(allFinite(flipped.result), label).toBe(true);
+            expect(flipped.result, label).toEqual(base.result);
+            equal += 1;
+          }
+          evaluated += 1;
         }
-        evaluated += 1;
       }
     }
-    expect(evaluated).toBe(CASES.length * 6);
+    expect(evaluated).toBe(CASES.length * 30);
+    // Both branches were evaluated (a matrix that never throws, or never equals, proves nothing).
+    expect(threw).toBe(CASES.length * 2);
+    expect(equal).toBe(CASES.length * 28);
+  });
+
+  it('negative control: a function that reads a coordinate twice is caught by the same detector (T-WND-2)', () => {
+    const twoRead = (p: Vec3): number => {
+      const first = p.x;
+      if (!(first >= -MAX && first <= MAX)) throw new InvariantError('first read is bad');
+      return p.x + 1;
+    };
+    const flipped = counted(v(2, 0, 0), 1, NaN);
+    expect(allFinite(twoRead(flipped.obj))).toBe(false);
+    expect(flipped.reads.x).toBe(2);
+    // The same function on a plain object is finite, so the detector is not always false.
+    expect(allFinite(twoRead(v(2, 0, 0)))).toBe(true);
   });
 });

@@ -324,12 +324,16 @@ describe('empty world and reach (T-WN-78)', () => {
     expect(message(() => buildNavGraph([node(0, 0, 0, 0)], noFloor, OPTS))).toBe('buildNavGraph: node is not valid: 0');
   });
 
-  it('nearestNode reaches exactly as far as maxLinkDist (N4)', () => {
+  it('nearestNode reaches as far as maxLinkDist: 9.9 m found, 10.1 m not, with link range 10 (N4)', () => {
     const w = createCollisionWorld([FLOOR], BOUNDS);
-    const g = buildNavGraph([node(0, 0, 0, 0)], w, { ...OPTS, maxLinkDist: 5 });
-    expect(nearestNode(g, v(5, 0, 0))).toBe(0);
-    expect(nearestNode(g, v(5.01, 0, 0))).toBe(-1);
-    expect(nearestNode(g, v(0, 0, -5))).toBe(0);
-    expect(nearestNode(g, v(0, 0, -5.01))).toBe(-1);
+    const g = buildNavGraph([node(0, 0, 0, 0)], w, { ...OPTS, maxLinkDist: 10 });
+    expect(nearestNode(g, v(9.9, 0, 0))).toBe(0);
+    expect(nearestNode(g, v(10.1, 0, 0))).toBe(-1);
+    // The boundary itself, on both axes, and a second range.
+    expect(nearestNode(g, v(10, 0, 0))).toBe(0);
+    expect(nearestNode(g, v(0, 0, -10))).toBe(0);
+    const near = buildNavGraph([node(0, 0, 0, 0)], w, { ...OPTS, maxLinkDist: 5 });
+    expect(nearestNode(near, v(5, 0, 0))).toBe(0);
+    expect(nearestNode(near, v(5.01, 0, 0))).toBe(-1);
   });
 });

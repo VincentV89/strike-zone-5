@@ -379,6 +379,10 @@ describe('stance under a low ceiling (T-WN-77, rule X1)', () => {
   it('a crouched capsule stays in place, and a standing shape that is not clear is pushed out sideways', () => {
     const stay = moveCapsule(low, v(0, 0, 0), v(0, 0, 0), crouched, DT, OPTS);
     expect(stay.pos).toEqual(v(0, 0, 0));
+    // A crouched capsule moves normally under the slab: one tick at 2.5 m/s covers 2.5 / 60 m.
+    const walk = moveCapsule(low, v(0, 0, 0), v(2.5, 0, 0), crouched, DT, OPTS);
+    expect(walk.pos.x).toBeCloseTo(2.5 / 60, 9);
+    expect(walk.grounded).toBe(true);
     const forced = moveCapsule(low, v(0, 0, 0), v(0, 0, 0), SHAPE, DT, OPTS);
     // Documented hazard: the exit is the slab edge, about ten metres away. A caller checks first.
     expect(Math.abs(forced.pos.x) + Math.abs(forced.pos.z)).toBeGreaterThan(5);

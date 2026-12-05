@@ -10,11 +10,15 @@
 // happens when the result is null.
 //
 // Guarantees: G1 soundness. G2 non-null whenever a route that avoids every direct edge fits the
-// length cap. G3 exact for graphs of at most 7 nodes. Above 7 nodes the search is best-effort and
-// maps prove one flank pair each (limitation L-WN-3). G4: a route listed in the optional `avoid`
-// argument (at most NAV_CONFIG.MAX_AVOID paths of this graph) is never returned, in any tier, so a
-// caller that passes its previous flank gets a different one whenever a second route qualifies;
-// the result is null, without a draw, when nothing else qualifies (req-ai-flank AC2, RW-WN-1).
+// length cap and is not listed in `avoid` (a route listed there is excluded, so with `avoid` the
+// result is null when that route was the only one). G3 exact for graphs of at most 7 nodes. Above
+// 7 nodes the search is best-effort and maps prove one flank pair each (limitation L-WN-3).
+// G4: a route listed in the optional `avoid` argument (at most NAV_CONFIG.MAX_AVOID paths of this
+// graph) is never returned, in any tier, so a caller that passes its previous flank gets a
+// different one whenever a second route qualifies; the result is null, without a draw, when nothing
+// else qualifies (req-ai-flank AC2, RW-WN-1). A caller that gets null for that reason must not
+// repeat the call without `avoid`: that would repeat the previous route. It keeps the direct route
+// or picks another destination.
 
 import type { Rng, Vec3 } from '../sim-core/index';
 import { distance } from '../sim-core/index';
@@ -269,8 +273,9 @@ export function findFlankPath(
   const avoided = snapshotAvoid(avoid, n);
   if (nodes.length < 2) return null;
 
-  const s: number = nodes[0];
-  const t: number = nodes[nodes.length - 1];
+  // `at` narrows the indexed read (noUncheckedIndexedAccess); the length was checked above.
+  const s = at(nodes, 0);
+  const t = at(nodes, nodes.length - 1);
   const directLength = routeLength(gi, nodes);
   const maxLength = NAV_CONFIG.FLANK_MAX_DETOUR * directLength;
   const directMarks = markEdges(gi, nodes);
