@@ -1,4 +1,5 @@
-// Component stylesheet rules CSS-0 to CSS-16 (LG-SZ-06, AM-SZ-S3, AM-SZ-S16, D-SZ-1). Tooling and
+// Component stylesheet rules CSS-0 to CSS-17 (LG-SZ-06, AM-SZ-S3, AM-SZ-S16, D-SZ-1, CSS-17 from
+// performance-design-sz-ui 4.1). Tooling and
 // tests only: no production module imports this file (LG-SZ-13).
 //
 // The only automated evidence for 44 px targets, the focus ring, reduced motion and "no colour
@@ -606,6 +607,166 @@ function interactiveFindings(rules: readonly CssRule[], out: CssViolation[]): vo
   }
 }
 
+// CSS-17 selector complexity (performance-design-sz-ui 4.1, Should). Walks each selector once.
+// A compound ends at a space or one of > + ~ at depth 0. Attribute brackets and quoted text are
+// opaque. Inside a functional pseudo-class a combinator (a > + ~ or a space between two
+// selectors) is a finding; the an+b argument of :nth-* is exempt because its + and spaces are
+// arithmetic, not combinators.
+const MAX_COMPOUNDS = 2;
+const NTH_PREFIX = 'nth-';
+
+interface SelectorShape {
+  readonly compounds: number;
+  readonly bareStar: boolean;
+  readonly argumentCombinator: boolean;
+}
+
+function isCombinatorChar(ch: string): boolean {
+  return ch === '>' || ch === '+' || ch === '~';
+}
+
+function splitSelectorList(prelude: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let quote = '';
+  let start = 0;
+  for (let i = 0; i < prelude.length; i++) {
+    const ch = prelude.charAt(i);
+    if (quote !== '') {
+      quote = ch === quote ? '' : quote;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(' || ch === '[') {
+      depth++;
+    } else if (ch === ')' || ch === ']') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ',' && depth === 0) {
+      out.push(prelude.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  out.push(prelude.slice(start).trim());
+  return out;
+}
+
+function functionNameBefore(text: string, at: number): string {
+  let from = at;
+  while (from > 0 && (isLetter(text.charCodeAt(from - 1)) || text.charAt(from - 1) === '-')) {
+    from--;
+  }
+  return text.slice(from, at).toLowerCase();
+}
+
+/** True when whitespace at `at` separates two selectors inside a functional argument. */
+function spaceIsCombinator(text: string, at: number): boolean {
+  let before = at - 1;
+  while (before >= 0 && isWhitespace(text.charCodeAt(before))) {
+    before--;
+  }
+  let after = at + 1;
+  while (after < text.length && isWhitespace(text.charCodeAt(after))) {
+    after++;
+  }
+  if (before < 0 || after >= text.length) {
+    return false;
+  }
+  const prev = text.charAt(before);
+  const next = text.charAt(after);
+  return prev !== ',' && prev !== '(' && next !== ',' && next !== ')' && !isCombinatorChar(next);
+}
+
+function shapeOfSelector(selector: string): SelectorShape {
+  let compounds = 0;
+  let bareStar = false;
+  let argumentCombinator = false;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote = '';
+  let inCompound = false;
+  let compoundStart = 0;
+  let skipDepth = 0;
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector.charAt(i);
+    if (quote !== '') {
+      quote = ch === quote ? '' : quote;
+      continue;
+    }
+    if (parenDepth === 0 && bracketDepth === 0) {
+      if (isWhitespace(ch.charCodeAt(0)) || isCombinatorChar(ch)) {
+        bareStar = bareStar || (inCompound && selector.slice(compoundStart, i) === '*');
+        inCompound = false;
+        continue;
+      }
+      if (!inCompound) {
+        inCompound = true;
+        compoundStart = i;
+        compounds++;
+      }
+    } else if (bracketDepth === 0 && skipDepth === 0) {
+      if (isCombinatorChar(ch) || (isWhitespace(ch.charCodeAt(0)) && spaceIsCombinator(selector, i))) {
+        argumentCombinator = true;
+      }
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '[') {
+      bracketDepth++;
+    } else if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+    } else if (bracketDepth === 0 && ch === '(') {
+      parenDepth++;
+      if (skipDepth === 0 && functionNameBefore(selector, i).startsWith(NTH_PREFIX)) {
+        skipDepth = parenDepth;
+      }
+    } else if (bracketDepth === 0 && ch === ')') {
+      if (skipDepth === parenDepth) {
+        skipDepth = 0;
+      }
+      parenDepth = Math.max(0, parenDepth - 1);
+    }
+  }
+  bareStar = bareStar || (inCompound && selector.slice(compoundStart) === '*');
+  return { compounds, bareStar, argumentCombinator };
+}
+
+/** Pushes the CSS-17 findings of one rule. Returns how many selectors were evaluated. */
+function selectorFindings(rule: CssRule, out: CssViolation[]): number {
+  const list = splitSelectorList(rule.prelude);
+  for (const selector of list) {
+    const shape = shapeOfSelector(selector);
+    if (shape.compounds > MAX_COMPOUNDS) {
+      out.push({ rule: 'CSS-17', line: rule.line, detail: 'selector has more than two compound selectors' });
+    }
+    if (shape.bareStar) {
+      out.push({ rule: 'CSS-17', line: rule.line, detail: 'universal selector' });
+    }
+    if (shape.argumentCombinator) {
+      out.push({ rule: 'CSS-17', line: rule.line, detail: 'combinator inside a functional pseudo-class' });
+    }
+  }
+  return list.length;
+}
+
+function importantFindings(declaration: Declaration, out: CssViolation[]): void {
+  if (declaration.value.toLowerCase().indexOf('!important') >= 0) {
+    out.push({ rule: 'CSS-17', line: declaration.line, detail: 'important is not allowed' });
+  }
+}
+
+/** How many selectors CSS-17 evaluates in a stylesheet (at-rule preludes are not counted). */
+export function countEvaluatedSelectors(css: string): number {
+  if (typeof css !== 'string') {
+    throw new SzUiInvariantError('bad-argument');
+  }
+  let count = 0;
+  for (const rule of parse(css).rules) {
+    if (!rule.prelude.startsWith('@')) {
+      count += splitSelectorList(rule.prelude).length;
+    }
+  }
+  return count;
+}
+
 /**
  * Checks components.css. `tokenNames` are the names without the "--sz-" prefix (from the parsed
  * tokens.css); `pairIds` are the ids of the contrast matrix. Never throws for a string input.
@@ -639,6 +800,7 @@ export function checkComponentCss(
       out.push({ rule: keyframes ? 'CSS-7' : 'CSS-9', line: rule.line, detail: keyframes ? 'keyframes are not allowed' : 'at-rule other than @media' });
       continue;
     }
+    selectorFindings(rule, out);
     focusFindings(rule, out);
     pairFindings(rule, pairs, out);
     for (const declaration of rule.declarations) {
@@ -651,6 +813,7 @@ export function checkComponentCss(
       networkFindings(declaration, out);
       transitionFindings(declaration, out);
       layoutFindings(rule, declaration, out);
+      importantFindings(declaration, out);
     }
   }
   interactiveFindings(parsed.rules, out);

@@ -73,7 +73,11 @@ export function snapToStep(value: number, range: Range): number {
   const lastIndex = Math.floor((max - min) / step + TIE_TOLERANCE);
   const result = min + Math.min(index, lastIndex) * step;
   const places = Math.min(MAX_DECIMALS, Math.max(decimalsOf(step), decimalsOf(min)));
-  return Number(result.toFixed(places));
+  const snapped = Number(result.toFixed(places));
+  // Output gate (GT-SZ-4, AM-SDD-SZ-4). A degenerate but finite range (bounds near 1e308, a step
+  // near 5e-324) can overflow the arithmetic above. The clamped value is finite because min and
+  // max are, and it lies in the range. Real ranges never reach this branch.
+  return isFiniteNumber(snapped) && snapped >= min && snapped <= max ? snapped : clamped;
 }
 
 export interface StepResult {

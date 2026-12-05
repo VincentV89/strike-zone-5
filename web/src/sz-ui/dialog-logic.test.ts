@@ -6,6 +6,7 @@ import {
   createGuardState,
   decideNative,
   openDialog,
+  openWithFallback,
   shouldRefocus,
   shouldRestoreFocus,
 } from './dialog-logic';
@@ -21,6 +22,17 @@ class FakeDialog implements DialogLike {
   failShow = false;
   failClose = false;
   queued: number[] = [];
+
+  showPlainCalls = 0;
+  failShowPlain = false;
+  /** Plain open: present on the fake unless a test removes it. */
+  show?: () => void = () => {
+    this.showPlainCalls++;
+    if (this.failShowPlain) {
+      throw new Error('show failed');
+    }
+    this.open = true;
+  };
 
   showModal(): void {
     this.showCalls++;
@@ -348,5 +360,101 @@ describe('totality (T-DL-12)', () => {
       },
     }) as GuardState;
     expect(decideNative(thrower, { kind: 'close', stamp: 1, isOpen: false }, 'resume').reshow).toBe(true);
+  });
+});
+
+describe('openWithFallback (T-SZD-11, AM-SDD-SZ-12)', () => {
+  it('modal success gives modal and never calls show', () => {
+    const dialog = new FakeDialog();
+    expect(openWithFallback(dialog)).toBe('modal');
+    expect(dialog.showCalls).toBe(1);
+    expect(dialog.showPlainCalls).toBe(0);
+  });
+
+  it('an already open dialog gives modal and calls nothing', () => {
+    const dialog = new FakeDialog();
+    dialog.open = true;
+    expect(openWithFallback(dialog)).toBe('modal');
+    expect(dialog.showCalls + dialog.showPlainCalls).toBe(0);
+  });
+
+  it('showModal throwing and show working gives plain', () => {
+    const dialog = new FakeDialog();
+    dialog.failShow = true;
+    expect(openWithFallback(dialog)).toBe('plain');
+    expect(dialog.showCalls).toBe(1);
+    expect(dialog.showPlainCalls).toBe(1);
+    expect(dialog.open).toBe(true);
+  });
+
+  it('both calls throwing gives failed', () => {
+    const dialog = new FakeDialog();
+    dialog.failShow = true;
+    dialog.failShowPlain = true;
+    expect(openWithFallback(dialog)).toBe('failed');
+  });
+
+  it('a show that does not open the dialog gives failed', () => {
+    const dialog = new FakeDialog();
+    dialog.failShow = true;
+    dialog.show = () => {
+      dialog.showPlainCalls++;
+    };
+    expect(openWithFallback(dialog)).toBe('failed');
+  });
+
+  it('no show function gives failed', () => {
+    const dialog = new FakeDialog();
+    dialog.failShow = true;
+    dialog.show = undefined;
+    expect(openWithFallback(dialog)).toBe('failed');
+  });
+
+  it('a detached dialog gives failed and calls neither', () => {
+    const dialog = new FakeDialog();
+    dialog.isConnected = false;
+    expect(openWithFallback(dialog)).toBe('failed');
+    expect(dialog.showCalls + dialog.showPlainCalls).toBe(0);
+  });
+
+  it('never throws for a fake with throwing getters, and the result is one of three values', () => {
+    const hostile = {
+      get isConnected(): boolean {
+        throw new Error('getter');
+      },
+      get open(): boolean {
+        throw new Error('getter');
+      },
+      showModal(): void {
+        throw new Error('showModal');
+      },
+      close(): void {},
+    } as unknown as DialogLike;
+    const results = new Set<string>();
+    results.add(openWithFallback(hostile));
+    const noShow = new FakeDialog();
+    noShow.failShow = true;
+    noShow.show = undefined;
+    results.add(openWithFallback(noShow));
+    results.add(openWithFallback(new FakeDialog()));
+    const plain = new FakeDialog();
+    plain.failShow = true;
+    results.add(openWithFallback(plain));
+    expect([...results].sort()).toEqual(['failed', 'modal', 'plain']);
+  });
+});
+
+describe('characterisation of S8 (T-SZD-10): documents the behaviour, does not endorse it', () => {
+  it('ten browser closes 100 ms apart give ten escapes and ten re-shows', () => {
+    const driver = new Driver('resume');
+    driver.mount();
+    let reshows = 0;
+    for (let i = 0; i < 10; i++) {
+      driver.dialog.open = false;
+      driver.close(1000 + i * SAME_ESC_WINDOW_MS);
+      reshows += driver.dialog.open ? 1 : 0;
+    }
+    expect(driver.escapes).toBe(10);
+    expect(reshows).toBe(10);
   });
 });

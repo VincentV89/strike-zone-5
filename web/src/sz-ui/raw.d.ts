@@ -6,8 +6,14 @@ declare module '*?raw' {
   export default text;
 }
 
-// Vite replaces `import.meta.glob` at build time. Only the inventory test (R-17) calls it, and
-// only for the keys.
+// Vite replaces `import.meta.glob` at build time. Two files call it: sources-core.test.ts (the
+// inventory test R-17, keys only) and barrel.test.ts (the held-state and surface tests T-SZD-12 and
+// T-SZD-13: the keys of two folders and, through the options form, the raw text of other
+// directories). The options form returns loaders that the test awaits. AM-SDD-SZ-13.
 interface ImportMeta {
   glob(pattern: string): Record<string, unknown>;
+  glob(
+    pattern: string | readonly string[],
+    options: { readonly query?: string; readonly import?: string; readonly eager?: false },
+  ): Record<string, () => Promise<unknown>>;
 }
