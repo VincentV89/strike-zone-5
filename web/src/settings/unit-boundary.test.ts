@@ -514,6 +514,11 @@ const SAMPLES: Readonly<Record<RuleId, { readonly fail: readonly Sample[]; reado
     pass: [
       source(CORE, "export const t = Object.freeze(['a'] as const);\n"),
       source(MATCH, 'export function j<I extends string>(): I { return DEFAULT_MAP_ID as I; }\n'),
+      // T-SDD-SC-06 (AM-SDD-SC-6): a type predicate is allowed, the cast above is not.
+      source(
+        MATCH,
+        "export function p<I extends string>(v: unknown): v is I { return typeof v === 'string'; }\n",
+      ),
     ],
   },
   'BS-06': {

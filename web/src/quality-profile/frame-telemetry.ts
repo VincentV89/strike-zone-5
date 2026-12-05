@@ -16,6 +16,10 @@ export const TELEMETRY_MAX_CAPACITY = 100_000;
 export const SAMPLE_FLOOR_MS = 0.001;
 export const SAMPLE_CEILING_MS = 10_000;
 export const MACHINE_MAX_CODE_POINTS = 120;
+/** Copy of the largest BOT_COUNTS member (match-setup); a parity test guards it (AM-SDD-SC-2). */
+const REPORT_BOTS_MAX = 20;
+/** Operator text beyond this many UTF-16 units is never examined (AM-SDD-SC-3, SEC-SC-20). */
+const MACHINE_SCAN_LIMIT_UNITS = 4096;
 
 export interface FrameSummary {
   readonly frames: number;
@@ -84,12 +88,13 @@ function isDroppedCodePoint(cp: number): boolean {
 /**
  * Make operator text safe to print in a report: work per code point, drop control, bidirectional
  * and lone surrogate characters, trim, turn '|' into '/', and cut to MACHINE_MAX_CODE_POINTS.
+ * Only the first MACHINE_SCAN_LIMIT_UNITS UTF-16 units are examined.
  * A value that is not a string gives an empty name.
  */
 export function sanitizeMachineText(text: unknown): string {
   if (typeof text !== 'string') return '';
   let kept = '';
-  for (const ch of text) {
+  for (const ch of text.slice(0, MACHINE_SCAN_LIMIT_UNITS)) {
     const cp = ch.codePointAt(0);
     if (cp !== undefined && !isDroppedCodePoint(cp)) kept += ch;
   }
@@ -207,7 +212,9 @@ export class FrameTelemetry {
     if (summary.frames === 0) reason = 'no-frames';
     else if (machine === '') reason = 'machine-unnamed';
     else if (!isGraphicsQualityId(presetValue)) reason = 'preset-invalid';
-    else if (!(Number.isInteger(bots) && bots >= 1)) reason = 'bots-invalid';
+    else if (!(Number.isInteger(bots) && bots >= 1 && bots <= REPORT_BOTS_MAX)) {
+      reason = 'bots-invalid';
+    }
 
     const status: PerfReportRow['status'] = reason === null ? 'measured' : 'not-run';
     const preset: PerfReportRow['preset'] = isGraphicsQualityId(presetValue)
