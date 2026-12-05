@@ -467,3 +467,111 @@ describe('T-MP-83: the accumulator', () => {
     expect(result.dropped).toBe(1_000_000 - 1100);
   });
 });
+
+describe('T-MP-93: the boundary table for V25 to V27 and the node-list caps', () => {
+  type Row = {
+    readonly name: string;
+    readonly mutate: Mutation;
+    readonly has: readonly ViolationCode[];
+    readonly lacks: readonly ViolationCode[];
+    readonly skipped?: readonly string[];
+    readonly mapId?: string | null;
+  };
+  /** Sets one side of the box of the solid at index 3 to `side` metres, keeping its minimum. */
+  const thin = (side: number): Mutation => (d) => {
+    const box = (d.solids[3] as MutSolid).box;
+    box.max.x = box.min.x + side;
+  };
+  const reach = (value: unknown): Mutation => (d) => {
+    ((d.solids[3] as MutSolid).box.max as unknown as Record<string, unknown>).x = value;
+  };
+  const growNodes = (target: number): Mutation => (d) => {
+    while (d.navNodes.length < target) {
+      d.navNodes.push({ id: d.navNodes.length, pos: { x: -28, y: 0, z: 28 }, region: 'extra' });
+    }
+  };
+
+  const ROWS: readonly Row[] = [
+    { name: 'a solid side of 0.1 is valid', mutate: thin(0.1), has: [], lacks: ['solid-invalid'] },
+    { name: 'a solid side of 0.0999 is thin', mutate: thin(0.0999), has: ['solid-invalid'], lacks: [] },
+    { name: 'a solid coordinate of NaN is invalid', mutate: reach(Number.NaN), has: ['solid-invalid'], lacks: [] },
+    { name: 'a solid coordinate given as text is invalid', mutate: reach('5'), has: ['solid-invalid'], lacks: [] },
+    { name: 'a solid coordinate of 1,000.001 is outside the domain', mutate: reach(1000.001), has: ['solid-invalid'], lacks: [] },
+    {
+      name: 'a solid without a box is invalid',
+      mutate: (d) => delete (d.solids[3] as Partial<MutSolid>).box,
+      has: ['solid-invalid'],
+      lacks: [],
+    },
+    {
+      name: 'an unknown id blocks the features step only, and the map id is null',
+      mutate: (d) => (d.id = 'other'),
+      has: ['id-unknown'],
+      lacks: ['def-shape', 'node-count'],
+      skipped: ['features'],
+      mapId: null,
+    },
+    {
+      name: 'a numeric id is unknown too',
+      mutate: (d) => ((d as unknown as Record<string, unknown>).id = 5),
+      has: ['id-unknown'],
+      lacks: ['def-shape'],
+      skipped: ['features'],
+      mapId: null,
+    },
+    {
+      name: 'a spawn without z is a shape failure and never a facing failure',
+      mutate: (d) => delete (firstBot(d).pos as unknown as Partial<Pt>).z,
+      has: ['spawn-invalid'],
+      lacks: ['spawn-facing-invalid'],
+    },
+    {
+      name: 'a spawn with NaN in its position is a shape failure',
+      mutate: (d) => (firstBot(d).pos.x = Number.NaN),
+      has: ['spawn-invalid'],
+      lacks: ['spawn-facing-invalid'],
+    },
+    {
+      name: 'a spawn with a slanted facing is a value failure and never a shape failure',
+      mutate: (d) => (firstBot(d).facing = { x: 1, y: 0.5, z: 0 }),
+      has: ['spawn-facing-invalid'],
+      lacks: ['spawn-invalid'],
+    },
+    {
+      name: 'a node list of 241 is def-shape and skips every step after the first',
+      mutate: growNodes(241),
+      has: ['def-shape'],
+      lacks: ['node-count'],
+      skipped: ['world', 'spawns', 'nodes', 'graph', 'features'],
+    },
+    {
+      name: 'a node list of 240 passes the cap and fails the count rule',
+      mutate: growNodes(240),
+      has: ['node-count'],
+      lacks: ['def-shape'],
+    },
+  ];
+
+  it('the table has 13 rows and every row is evaluated', () => {
+    expect(ROWS.length).toBe(13);
+    let evaluated = 0;
+    for (const row of ROWS) {
+      const d = fresh();
+      row.mutate(d);
+      const report = run(d);
+      const codes = codesOf(report);
+      evaluated += 1;
+      for (const code of row.has) expect(codes, row.name).toContain(code);
+      for (const code of row.lacks) expect(codes, row.name).not.toContain(code);
+      if (row.skipped !== undefined) expect([...report.stats.skipped], row.name).toEqual(row.skipped);
+      if (row.mapId !== undefined) expect(report.mapId, row.name).toBe(row.mapId);
+    }
+    expect(evaluated).toBe(13);
+  }, 120000);
+
+  it('a real node list of 241 still reports the declared length in the statistics', () => {
+    const d = fresh();
+    growNodes(241)(d);
+    expect(run(d).stats.nodes).toBe(241);
+  });
+});
