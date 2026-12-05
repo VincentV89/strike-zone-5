@@ -65,7 +65,15 @@ export const DIRECTOR_CONFIG = Object.freeze({
   maxIdLength: 64,
   maxTick: 1_000_000_000,
   maxPerceivePeriodTicks: 15,
-  maxReplanPeriodTicks: 120,
+  /**
+   * The replan period is limited to 20 .. 60 ticks (AM-DSN-BD-5, AM-DSN-BD-6). The cap is
+   * req-ai-engage AC3 (a first move within 5 s on Normal means a period of at most 61) and the
+   * bot-ai obligation OB-DSN-BA-1 (at most 60). The floor makes ceil(20 / period) 1, so at most one
+   * bot of a roster of up to 20 replans on one tick, whatever the profile says. The real profiles
+   * (60, 40, 30) are unchanged.
+   */
+  minReplanPeriodTicks: 20,
+  maxReplanPeriodTicks: 60,
   spawnStreamLabel: 'bot-spawns',
   botStreamPrefix: 'bot:',
 } as const);

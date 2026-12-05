@@ -1,19 +1,21 @@
 // BotDirector: one tick of every bot of a round (rules BR-BD-21 to BR-BD-27, BR-BD-40 to BR-BD-52;
 // decisions DD-BD-5 to DD-BD-12, SDD-BD-6 to SDD-BD-10; gates GT-BD-4 to GT-BD-9; amendments
-// AM-NFR-BD-2 to AM-NFR-BD-4, AM-NFR-BD-6, AM-SDD-BD-5, AM-SDD-BD-6; security design section 6).
+// AM-NFR-BD-2 to AM-NFR-BD-4, AM-NFR-BD-6, AM-SDD-BD-5, AM-SDD-BD-6, AM-DSN-BD-8; security design
+// section 6).
 //
 // step runs in the fixed statement order S0 to S10 and a scan checks it (ST-BD-6):
 //
 //   S0  every context member is read once, no write has happened yet
 //   S1  a call while another call is running, or after a throw, is rejected and counted
 //   S2  an unusable tick, world, graph, log or shot id source is rejected and counted
-//   S3  lastTick and running are written: the first writes
-//   S4  the schedule is read once into a local
+//   S3  lastTick, startTick (once) and running are written: the first writes
+//   S4  the schedule is read once into a local; sinceStart = tick - startTick
 //   S5  an empty roster skips S6 to S9 (no early return)
 //   S6  one snapshot of every bot's view, and the number of living bots
 //   S7  the `others` array: empty when fewer than two bots are alive
 //   S8  one frozen context with eight keys for every bot of this tick
-//   S9  one stepBot call per bot, in roster order: the only stepBot call site
+//   S9  one stepBot call per started bot, in roster order: the only stepBot call site;
+//       bot i starts on startTick + (i mod Pp) (AM-DSN-BD-8, first-step stagger)
 //   S10 running = false, the last statement
 //
 // An exception from a bot or from log.emit skips S10, so the director stays inert: the next call
@@ -92,6 +94,8 @@ export class BotDirector {
   private bots: readonly BotInstance[];
   private periods: Schedule;
   private lastTick: number;
+  // The first accepted tick, written once (AM-DSN-BD-8). -1 until then.
+  private startTick: number;
   private running: boolean;
   private rejectedSteps: number;
   private profileFallbacks: number;
@@ -121,6 +125,7 @@ export class BotDirector {
     this.bots = Object.freeze(members);
     this.periods = resolved.schedule;
     this.lastTick = -1;
+    this.startTick = -1;
     this.running = false;
     this.rejectedSteps = 0;
     this.profileFallbacks = resolved.fallbacks;
@@ -151,6 +156,8 @@ export class BotDirector {
       return;
     }
     this.lastTick = tick;
+    if (this.startTick < 0) this.startTick = tick;
+    const sinceStart = tick - this.startTick;
     this.running = true;
     const periods = this.periods;
     const n = this.bots.length;
@@ -176,7 +183,12 @@ export class BotDirector {
         others,
       });
       for (let i = 0; i < n; i++) {
-        stepBot(at(this.bots, i), tc, modeFor(i, tick, periods));
+        // First-step stagger (AM-DSN-BD-8): bot i is first stepped on startTick + (i mod Pp), so
+        // the first-route planning that bot-ai does on a bot's first call is spread over Pp ticks
+        // instead of landing on one tick. From then on every accepted tick steps the bot.
+        if (sinceStart >= i % periods.perceivePeriodTicks) {
+          stepBot(at(this.bots, i), tc, modeFor(i, tick, periods));
+        }
       }
     }
     this.running = false;

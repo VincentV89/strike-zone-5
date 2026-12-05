@@ -1,5 +1,5 @@
 // Public surface of bot-director (contract-bot-roster, domain-entities-bot-director section 8,
-// amendments AM-BD-1 to AM-BD-5, AM-NFR-BD-4).
+// amendments AM-BD-1 to AM-BD-5, AM-NFR-BD-4, AM-DSN-BD-9).
 //
 // Other features import this unit only through this file: `../bot-director/index`. The bare
 // directory form fails the import-graph check. A new export is a contract change: update the name
@@ -13,5 +13,5 @@ export { scheduleFor } from './schedule';
 export type { Schedule } from './schedule';
 export { spawnBots } from './spawn-bots';
 export type { SpawnBotsArgs } from './spawn-bots';
-export type { BotContext, BotInstance, BotView } from '../bot-ai/index';
+export type { BotContext, BotInstance, BotTarget, BotView } from '../bot-ai/index';
 export type { ShotRequest } from '../weapons/index';

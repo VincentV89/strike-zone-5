@@ -608,3 +608,60 @@ describe('facing snapshot (T-BD-126, GT-BD-2)', () => {
     expect(evaluated).toBe(14);
   });
 });
+
+describe('prefix stability (T-BDD-1, DD-BD-2)', () => {
+  // Bot k of a roster does not depend on how many bots follow it: the far list is shuffled with a
+  // fixed number of draws and the picks are taken in order, so a smaller count is a prefix.
+  const placeOf = (b: BotInstance): string => JSON.stringify(botView(b).pos) + '|' + JSON.stringify(botView(b).facing);
+
+  it('for counts 1 to 20, both player spawns and seeds 1 to 20 the roster is a prefix of the 20-roster (320 cases)', () => {
+    let evaluated = 0;
+    for (let which = 0; which < MAP_1.playerSpawns.length; which++) {
+      for (let seed = 1; seed <= 20; seed++) {
+        const full = realCall(20, 'normal', seed, MAP_1, which).map(placeOf);
+        expect(full.length).toBe(20);
+        for (const count of BOT_COUNTS) {
+          // The count 20 is compared with a second independent call, so every case is a real comparison.
+          const part = realCall(count, 'normal', seed, MAP_1, which).map(placeOf);
+          expect(part, 'count ' + count + ' seed ' + seed + ' spawn ' + which).toEqual(full.slice(0, count));
+          evaluated += 1;
+        }
+      }
+    }
+    expect(MAP_1.playerSpawns.length).toBe(2);
+    expect(BOT_COUNTS.length).toBe(8);
+    expect(evaluated).toBe(320);
+  });
+
+  it('control: the seed changes the roster, so the prefix check could fail', () => {
+    const rosters = new Set<string>();
+    for (let seed = 1; seed <= 20; seed++) rosters.add(realCall(20, 'normal', seed).map(placeOf).join(';'));
+    expect(rosters.size).toBeGreaterThan(10);
+    const first = new Set<string>();
+    for (let seed = 1; seed <= 20; seed++) first.add(placeOf(realCall(1, 'normal', seed)[0] as BotInstance));
+    expect(first.size).toBeGreaterThan(3);
+  });
+});
+
+describe('a child stream that is null (T-BDD-2, AM-DSN-BD-1)', () => {
+  it('a null spawn stream gives the rng message after exactly one fork call', () => {
+    const labels: string[] = [];
+    const root: Rng = { ...createRng(1), fork: (label) => (labels.push(label), null as unknown as Rng) };
+    expect(messageOf(() => call({ rng: root }))).toBe('spawnBots: rng is not usable');
+    expect(labels).toEqual(['bot-spawns']);
+  });
+
+  it('a null per-bot stream gives the bot-ai message after the spawn fork and one bot fork', () => {
+    const labels: string[] = [];
+    const root: Rng = {
+      ...createRng(1),
+      fork: (label) => {
+        labels.push(label);
+        return label === 'bot-spawns' ? createRng(1).fork(label) : (null as unknown as Rng);
+      },
+    };
+    expect(messageOf(() => call({ rng: root }))).toBe('createBot: rng is not an Rng');
+    // The spawn stream first, then the first bot's stream; the loop stops at the first failure.
+    expect(labels).toEqual(['bot-spawns', 'bot:bot-01']);
+  });
+});
