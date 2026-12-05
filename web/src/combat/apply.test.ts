@@ -384,3 +384,123 @@ describe('bot shots hurt only the player (T-WC-91)', () => {
     expect(r.log.all.every((e: SimEvent) => e.type !== 'ShotHit' || e.zone === 'body')).toBe(true);
   });
 });
+
+// Hazards pinned as the documented behaviour (T-WCN-1, T-WCN-9, T-WCD-1, T-WCD-4, T-WCD-5; findings
+// F-WCN-1, F-WCD-1, SEC-WC-17, RR-WC-4, RR-WC-13). Amendment AM-NFR-WC-12 (forged-resolution
+// check) is not applied, so these tests pin what the committed code does today.
+describe('hazards pinned for consumers (T-WCN-1, T-WCN-9, T-WCD-1, T-WCD-4, T-WCD-5)', () => {
+  const BOUNDS = { min: v(-30, -1, -30), max: v(30, 10, 30) };
+  const FLOOR = { min: v(-30, -1, -30), max: v(30, 0, 30) };
+  const WORLD = createCollisionWorld([FLOOR], BOUNDS);
+  const FROM_PLAYER = { id: 'player', kind: 'player' } as const;
+
+  const body = (id: string, kind: ShooterKind, z = -10): Dummy => {
+    const d = new Dummy(id, kind);
+    d.volumes = (): HitVolumes => ({
+      body: { pos: v(0, 0, z), radius: 0.5, height: 2 },
+      head: { center: v(0, 1.7, z), radius: 0.25 },
+    });
+    return d;
+  };
+  const shoot = (roster: readonly Dummy[], shotId = 1) =>
+    resolveShot(
+      WORLD,
+      roster,
+      {
+        shotId,
+        weaponId: 'assault-rifle',
+        origin: v(0, 1.6, 0),
+        dir: v(0, 0, -1),
+        bodyDamage: 22,
+        noiseRadius: 35,
+        spreadDeg: 0,
+      },
+      FROM_PLAYER,
+    );
+
+  it('T-WCN-1: a forged bot-on-bot resolution applies today (no kind check); a genuine one applies too', () => {
+    const victim = new Dummy('b2', 'bot');
+    const forged = rig(victim);
+    const outcome = run(forged, target({ shooter: { id: 'bot-1', kind: 'bot' }, targetId: 'b2' }));
+    // Pinned current behaviour (RR-WC-5). If AM-NFR-WC-12 is accepted this expectation flips to INERT.
+    expect(outcome).toEqual({ applied: true, killed: false });
+    expect(victim.health).toBe(78);
+
+    const genuineVictim = body('b3', 'bot');
+    const genuine = rig(genuineVictim);
+    const res = shoot([genuineVictim]);
+    expect(res.kind).toBe('target');
+    expect(run(genuine, res).applied).toBe(true);
+    expect(genuineVictim.health).toBeLessThan(100);
+  });
+
+  it('T-WCN-9: two shooters, one target, one tick: distinct shot ids both apply', () => {
+    const victim = new Dummy('player', 'player');
+    const r = rig(victim);
+    const a = run(r, target({ shotId: 1, targetId: 'player', shooter: { id: 'bot-1', kind: 'bot' } }));
+    const b = run(r, target({ shotId: 2, targetId: 'player', shooter: { id: 'bot-2', kind: 'bot' } }));
+    expect([a.applied, b.applied]).toEqual([true, true]);
+    expect(types(r)).toEqual(['ShotHit', 'ShotHit']);
+  });
+
+  it('T-WCN-9: the same shot id from two shooters (per-actor counters) loses the second hit (SEC-WC-17)', () => {
+    const victim = new Dummy('player', 'player');
+    const r = rig(victim);
+    const first = run(r, target({ shotId: 1, targetId: 'player', shooter: { id: 'bot-1', kind: 'bot' } }));
+    const second = run(r, target({ shotId: 1, targetId: 'player', shooter: { id: 'bot-2', kind: 'bot' } }));
+    expect(first.applied).toBe(true);
+    expect(second).toEqual(INERT);
+    expect(types(r)).toEqual(['ShotHit']);
+    expect(victim.applied.length).toBe(1);
+  });
+
+  it('T-WCD-1 (RR-WC-13): with duplicate ids resolve picks the live element and apply stays inert, silently', () => {
+    const dead = body('bot-01', 'bot');
+    dead.alive = false;
+    const live = body('bot-01', 'bot');
+    const roster = [dead, live];
+    const res = shoot(roster);
+    expect(res.kind === 'target' && res.targetId).toBe('bot-01');
+    const r = rig(...roster);
+    expect(run(r, res)).toEqual(INERT);
+    expect(r.log.all.length).toBe(0);
+    expect(live.health).toBe(100);
+    expect(r.ledger.size).toBe(0);
+
+    // Control: with unique ids the same shot applies, so the inert case above is not vacuous.
+    const only = body('bot-01', 'bot');
+    const control = rig(only);
+    expect(run(control, shoot([only])).applied).toBe(true);
+    expect(only.health).toBeLessThan(100);
+  });
+
+  it('T-WCD-4: a re-entrant applyDamage is inert and gives one ShotHit (the key is stored first)', () => {
+    const victim = new Dummy('b1');
+    const r = rig(victim);
+    const inner: Array<{ applied: boolean; killed: boolean }> = [];
+    const original = victim.applyDamage.bind(victim);
+    victim.applyDamage = (healthLost: number, armorLost: number): void => {
+      inner.push(run(r, target()));
+      original(healthLost, armorLost);
+    };
+    expect(run(r, target())).toEqual({ applied: true, killed: false });
+    expect(inner).toEqual([INERT]);
+    expect(types(r)).toEqual(['ShotHit']);
+    expect(victim.health).toBe(78);
+  });
+
+  it('T-WCD-5 (RR-WC-4): a throwing sink after the damage leaves it applied, the key stored and a retry inert', () => {
+    const victim = new Dummy('b1');
+    const r = rig(victim);
+    const sink = new EventLog({ retainAll: true });
+    sink.emit = (): void => {
+      throw new Error('sink failed');
+    };
+    expect(() => applyShot(target(), r.bots, r.ledger, sink, 7)).toThrow('sink failed');
+    expect(victim.applied.length).toBe(1); // positive: the damage landed before the throw
+    expect(victim.health).toBe(78);
+    expect(r.ledger.size).toBe(1);
+    expect(run(r, target())).toEqual(INERT);
+    expect(victim.applied.length).toBe(1);
+  });
+});

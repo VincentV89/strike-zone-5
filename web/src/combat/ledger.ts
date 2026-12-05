@@ -3,8 +3,9 @@
 // One key per applied (shot id, target id) for the round. The round engine creates it with the
 // round and calls clear() on reset. A key is the shot id, a colon and the target id: a safe
 // integer has no colon, so two different pairs never give one key. A missed clear() silently
-// loses damage in the next round (shot ids restart at 0) until the hard cap throws, so the
-// failure is loud (cap 16,384 against about 2,620 shots per round).
+// loses damage in the next round (shot ids restart at 0): a repeat of a stored pair is refused
+// with false and stores nothing. The cap of 16,384 (against about 2,620 shots per round) only
+// bounds a leak of unique ids; it does not detect a missed clear.
 
 import { COMBAT_CONFIG, failAt, isId } from './combat-config';
 

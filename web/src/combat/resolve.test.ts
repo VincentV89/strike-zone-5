@@ -477,3 +477,46 @@ describe('purity and sealing (T-WC-72, T-WC-120)', () => {
     }
   });
 });
+
+// T-WCN-2 and T-WCN-3 (findings F-WCN-3 and F-WCN-4, residual RR-WC-6). Each boundary has a positive hit
+// on the near side and a silent miss on the far side, and both sides are evaluated.
+describe('silent boundaries and a hostile world (T-WCN-2, T-WCN-3)', () => {
+  const w = worldOf();
+  const outcome = (roster: readonly DamageTarget[]) => resolveShot(w, roster, req(), PLAYER);
+
+  it('target id of 64 units hits, 65 units gives none (the roster entry is skipped)', () => {
+    const near = outcome([bot('x'.repeat(64), -5)]);
+    const far = outcome([bot('x'.repeat(65), -5)]);
+    expect(near.kind).toBe('target');
+    expect(far.kind).toBe('none');
+  });
+
+  it('a volume radius of 100 hits and 100.0001 is skipped', () => {
+    const sized = (radius: number): DamageTarget => {
+      const t = bot('big', -5);
+      t.volumes = (): HitVolumes => ({ body: { pos: v(0, 0, -5), radius, height: 2 }, head: null });
+      return t;
+    };
+    expect(outcome([sized(100)]).kind).toBe('target');
+    expect(outcome([sized(100.0001)]).kind).not.toBe('target');
+  });
+
+  it('a roster of 256 resolves and 257 is invalid', () => {
+    const roster = (n: number): DamageTarget[] => {
+      const list: DamageTarget[] = [bot('near', -5)];
+      for (let i = 1; i < n; i += 1) list.push(bot('far-' + i, -20, (i % 20) - 10));
+      return list;
+    };
+    expect(outcome(roster(256)).kind).toBe('target');
+    expect(outcome(roster(257)).kind).toBe('invalid');
+  });
+
+  it('T-WCN-3: a hand-made world with a NaN solid does not block the shot (inherited residual RR-WC-6)', () => {
+    const nan = { min: v(NaN, 0, -2), max: v(NaN, 3, -1) };
+    const forged: CollisionWorld = { solids: [FLOOR, nan], bounds: BOUNDS };
+    const control = createCollisionWorld([FLOOR, box(-2, 0, -3, 2, 3, -2)], BOUNDS);
+    const target = bot('b1', -10);
+    expect(resolveShot(control, [target], req(), PLAYER).kind).not.toBe('target'); // a real wall blocks
+    expect(resolveShot(forged, [target], req(), PLAYER).kind).toBe('target'); // the NaN solid does not
+  });
+});

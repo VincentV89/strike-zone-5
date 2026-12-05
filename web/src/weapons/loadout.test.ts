@@ -238,3 +238,49 @@ describe('only the active weapon is stepped (T-WC-34)', () => {
     expect(WEAPON_SPECS.sniper.scopeFovDeg).toBe(20);
   });
 });
+
+// T-WCN-8 (b) and T-WCD-3 (findings F-WCD-2, SEC-WC-18; amendment AM-DSN-WC-2). Never freeze a loadout.
+describe('first sniper shot tick and frozen loadout (T-WCN-8, T-WCD-3)', () => {
+  it('T-WCN-8 (b): after switchWeapon(l, 3) with the trigger pressed every tick the first shot is on tick 42', () => {
+    const l = createLoadout();
+    expect(switchWeapon(l, 3)).toBe(true);
+    const sniper = weaponOf(l, 3);
+    const seen: Array<readonly [number, string, number]> = [];
+    const firstShot = shotTicks(
+      l,
+      60,
+      (t) => {
+        seen.push([t, sniper.phase, sniper.phaseTicks]);
+        return PRESS;
+      },
+    );
+    expect(firstShot[0]).toBe(WEAPON_TICKS.sniper.drawTicks);
+    expect(firstShot[0]).toBe(42);
+    // Before that step the phase is still drawing and the counter is already 0: a predicate on phase
+    // alone is one tick late. Both facts are evaluated at tick 42 itself.
+    expect(seen[42]).toEqual([42, 'drawing', 0]);
+    expect(seen[41]?.[2]).toBe(1);
+  });
+
+  it('T-WCD-3: a frozen loadout makes switchWeapon throw after both weapons changed; the slot stays', () => {
+    const l = Object.freeze(createLoadout());
+    expect(() => switchWeapon(l, 2)).toThrow(TypeError);
+    expect(l.activeSlot).toBe(1);
+    expect(weaponOf(l, 1).phase).toBe('ready');
+    expect(weaponOf(l, 2).phase).toBe('drawing');
+    expect(weaponOf(l, 2).phaseTicks).toBe(WEAPON_TICKS.pistol.drawTicks);
+
+    // Control: nothing frozen returns true and slot 2.
+    const free = createLoadout();
+    expect(switchWeapon(free, 2)).toBe(true);
+    expect(free.activeSlot).toBe(2);
+  });
+
+  it('T-WCD-3: a frozen incoming weapon makes switchWeapon throw and leaves the slot unchanged', () => {
+    const l = createLoadout();
+    Object.freeze(weaponOf(l, 2));
+    expect(() => switchWeapon(l, 2)).toThrow(TypeError);
+    expect(l.activeSlot).toBe(1);
+    expect(weaponOf(l, 2).phase).toBe('ready');
+  });
+});
