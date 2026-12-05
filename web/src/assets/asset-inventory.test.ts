@@ -19,13 +19,12 @@ describe('T-PA-33: ASSET_INVENTORY', () => {
   });
 
   it('every row is procedural and frozen, with a source file that exists in the unit', () => {
-    const dir = process.cwd().replaceAll('\\', '/') + '/web/src/assets/';
     expect(Object.isFrozen(ASSET_INVENTORY)).toBe(true);
     let checked = 0;
     for (const row of ASSET_INVENTORY) {
       expect(row.origin).toBe('procedural');
       expect(Object.isFrozen(row)).toBe(true);
-      expect(existsSync(dir + row.source), row.id + ' source ' + row.source).toBe(true);
+      expect(existsSync(new URL(row.source, import.meta.url)), row.id + ' source ' + row.source).toBe(true);
       checked += 1;
     }
     expect(checked).toBe(27);

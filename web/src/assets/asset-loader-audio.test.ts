@@ -1,13 +1,18 @@
-// The audio-recipes step of the loader (T-PA-126 audio site; BR-PA-17, SDD-PA-16). The shipped
-// table is a frozen literal that passes its validator, so the failure branch is only reachable by
+// The audio-recipes step of the loader (T-PAD-1; BR-PA-17, D-PAD-1, AM-DSN-PA-1). The shipped table
+// is a frozen literal that passes its validator, so the failure branch is only reachable by
 // replacing the validator. This file does that with one module mock and tests nothing else, so the
-// mock cannot leak into the other loader tests (Vitest isolates each test file).
+// mock cannot leak into the other loader tests (Vitest isolates each test file). The success branch
+// with the real table is asserted in asset-loader.test.ts (T-PA-04 and T-PA-05).
+//
+// Rule under test: a Should-have audio table that fails validation never rejects the Must-have
+// load. The problem codes travel in `audioProblems`, and `audio` is an empty frozen list so the
+// audio engine can never be handed a table the validator refused.
 
 import { describe, expect, it, vi } from 'vitest';
 import { getMap } from '../maps/index';
 import type { MapDefinition } from '../maps/index';
 import { AssetLoader } from './asset-loader';
-import { AssetLoadError } from './asset-errors';
+import { AUDIO_RECIPES } from './audio-recipes';
 
 vi.mock('./audio-recipes', () => ({
   AUDIO_RECIPES: [],
@@ -23,8 +28,8 @@ function stubRng(): { next(): number; fork(label: string): unknown } {
   return rng;
 }
 
-describe('the audio-recipes step', () => {
-  it('rejects with the audio-recipes label after every texture, with no further progress call', async () => {
+describe('T-PAD-1: the audio-recipes step reports and never rejects', () => {
+  it('resolves with the problem codes, an empty frozen audio list and all 11 progress calls in order', async () => {
     const calls: [number, number, string][] = [];
     let creates = 0;
     const loader = new AssetLoader<string>({
@@ -38,21 +43,38 @@ describe('the audio-recipes step', () => {
       },
     });
     const def: MapDefinition = getMap('desert-compound');
-    let caught: unknown;
-    try {
-      await loader.load(def, (done, total, label) => {
-        calls.push([done, total, label]);
-      });
-    } catch (error) {
-      caught = error;
-    }
-    expect(caught).toBeInstanceOf(AssetLoadError);
-    expect((caught as AssetLoadError).assetLabel).toBe('audio-recipes');
-    expect((caught as AssetLoadError).message).toBe('Asset failed to load: audio-recipes');
-    expect((caught as AssetLoadError).cause).toBeInstanceOf(Error);
+    const result = await loader.load(def, (done, total, label) => {
+      calls.push([done, total, label]);
+    });
+    const total = 2 + def.materials.length;
     expect(creates).toBe(def.materials.length);
-    // start, geometry and one call per texture; the audio call never happens.
-    expect(calls.length).toBe(2 + def.materials.length);
-    expect(calls[calls.length - 1]).toEqual([1 + def.materials.length, 2 + def.materials.length, 'texture:' + def.materials[def.materials.length - 1]]);
+    expect(result.audioProblems).toEqual(['ids-mismatch']);
+    expect(Object.isFrozen(result.audioProblems)).toBe(true);
+    expect(result.audio).toEqual([]);
+    // The mocked table is also empty, so only identity shows that the refused table is not handed on.
+    expect(result.audio).not.toBe(AUDIO_RECIPES);
+    expect(Object.isFrozen(result.audio)).toBe(true);
+    // start, geometry, one call per texture, then the audio call: total + 1 calls, as without a problem.
+    expect(calls.length).toBe(total + 1);
+    expect(def.materials.length).toBe(8);
+    expect(calls.map((c) => c[0])).toEqual(Array.from({ length: total + 1 }, (_, i) => i));
+    expect(calls[0]).toEqual([0, total, 'start']);
+    expect(calls[1]).toEqual([1, total, 'geometry']);
+    expect(calls[calls.length - 1]).toEqual([total, total, 'audio-recipes']);
+    expect(Object.isFrozen(result)).toBe(true);
+  });
+
+  it('the textures and geometry of a load with an audio problem equal the other fields of a normal result', async () => {
+    const loader = new AssetLoader<string>({
+      quality: { id: 'low' } as never,
+      rng: stubRng() as never,
+      surfaces: { create: (): string => 'surface' },
+    });
+    const def: MapDefinition = getMap('desert-compound');
+    const result = await loader.load(def, () => undefined);
+    expect(Object.keys(result).sort()).toEqual(['audio', 'audioProblems', 'geometry', 'mapId', 'qualityId', 'textureEdge', 'textures']);
+    expect(result.textures.map((t) => t.id)).toEqual([...def.materials]);
+    expect(result.geometry.map((g) => g.materialId)).toEqual([...def.materials]);
+    expect(result.textureEdge).toBe(128);
   });
 });

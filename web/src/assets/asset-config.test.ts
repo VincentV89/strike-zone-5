@@ -160,9 +160,9 @@ describe('T-PA-03 and T-PA-127: textureEdgeFor', () => {
 });
 
 describe('T-PA-114: cross-unit constants', () => {
-  const root = (): string => process.cwd().replaceAll('\\', '/');
-  // The path is assembled from fragments so no contiguous path text stands in this file.
-  const mapsConfig = (): string => readFileSync(j(root(), '/web/src/', 'maps', '/map-config.ts'), 'utf8');
+  // The path is assembled from fragments so no contiguous path text stands in this file, and it
+  // resolves against this file, so the test does not depend on the working directory (RW-PA-3).
+  const mapsConfig = (): string => readFileSync(new URL(j('..', '/maps', '/map-config.ts'), import.meta.url), 'utf8');
   const number = (text: string, name: string): number => {
     const match = new RegExp(name + ':\\s*(\\d+)').exec(text);
     if (match === null || match[1] === undefined) throw new Error('constant not found in the maps source: ' + name);

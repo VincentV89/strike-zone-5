@@ -531,3 +531,45 @@ describe('T-PA-129: the two builders agree', () => {
     expect(() => buildMaterialBatches(def(null))).toThrow(AssetConfigError);
   });
 });
+
+describe('T-PAD-8: Float32 at the edge of the 1,000 m coordinate domain (D-PAD-10)', () => {
+  it('stored positions are within 6.2e-5 m and UVs within 3.2e-5 of the exact value', () => {
+    const lo: Triple = [990.123456789, 0.123456789, -999.987654321];
+    const hi: Triple = [1000, 1.7, -990.1234567];
+    const batch = at(batchesOf(mapOf([solid(lo, hi, 'crate-wood')], ['crate-wood'], 'desert-compound')), 0);
+    const exact: readonly (readonly [number, number])[] = [
+      [lo[0], hi[0]],
+      [lo[1], hi[1]],
+      [lo[2], hi[2]],
+    ];
+    const nearest = (value: number, choices: readonly number[]): number => {
+      let best = Infinity;
+      for (const choice of choices) best = Math.min(best, Math.abs(value - choice));
+      return best;
+    };
+    let worstPosition = 0;
+    let evaluated = 0;
+    for (let v = 0; v < 24; v += 1) {
+      for (let axis = 0; axis < 3; axis += 1) {
+        const pair = at(exact, axis);
+        const error = nearest(batch.positions[v * 3 + axis] as number, [pair[0], pair[1]]);
+        expect(error).toBeLessThanOrEqual(6.2e-5);
+        worstPosition = Math.max(worstPosition, error);
+        evaluated += 1;
+      }
+    }
+    // UV = coordinate / 2 m, and a UV only ever holds the coordinate of one of the six faces' axes.
+    const uvChoices = exact.flatMap((pair) => [pair[0] / 2, pair[1] / 2]);
+    let worstUv = 0;
+    for (let q = 0; q < 48; q += 1) {
+      const error = nearest(batch.uvs[q] as number, uvChoices);
+      expect(error).toBeLessThanOrEqual(3.2e-5);
+      worstUv = Math.max(worstUv, error);
+      evaluated += 1;
+    }
+    expect(evaluated).toBe(24 * 3 + 48);
+    // Control: the inputs are not representable in Float32, so the rounding error is really there.
+    expect(worstPosition).toBeGreaterThan(0);
+    expect(worstUv).toBeGreaterThan(0);
+  });
+});
