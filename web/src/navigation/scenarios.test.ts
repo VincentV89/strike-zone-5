@@ -436,3 +436,124 @@ describe('T-WN-59: flank cost on a 1,024-node ring with chords', () => {
     expect(sharedLengthFraction(g, flank as NavPath, direct)).toBeLessThan(NAV_CONFIG.FLANK_MAX_SHARED_FRACTION);
   }, 2000);
 });
+
+// A flank at the designed size (RW-WN-2, T-WN-73): about 110 nodes, walls with gaps. The oracle uses
+// only the public graph: shortest route over the links that are not edges of the direct route. When
+// it finds a route inside the detour cap, findFlankPath must return a flank (G2) that is simple,
+// within the cap and shares under half with the direct route (G1).
+describe('T-WN-73: real-size flank properties', () => {
+  function field(): { g: NavGraph; nodes: NavNode[] } {
+    const solids: Aabb[] = [];
+    // Four wall rows with two gaps each, so most pairs have two approaches.
+    for (const z of [-24, -8, 8, 24]) {
+      solids.push(box(-50, 0, z - 0.5, -30, 3, z + 0.5), box(-22, 0, z - 0.5, 22, 3, z + 0.5), box(30, 0, z - 0.5, 50, 3, z + 0.5));
+    }
+    const w = world(...solids);
+    const nodes: NavNode[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      for (let j = 0; j < 10; j += 1) {
+        const x = i * 8 - 44;
+        const z = j * 6.4 - 28.8;
+        const onWall = solids.some((s) => x > s.min.x - 1 && x < s.max.x + 1 && z > s.min.z - 1 && z < s.max.z + 1);
+        if (!onWall) nodes.push(node(nodes.length, x, 0, z));
+      }
+    }
+    return { g: buildNavGraph(nodes, w, { ...OPTS, maxLinkDist: 10 }), nodes };
+  }
+
+  // Dijkstra over node ids without the undirected edges listed in `banned` (keys "a:b" with a < b).
+  function shortestWithout(g: NavGraph, s: number, t: number, banned: ReadonlySet<string>): number {
+    const dist = new Array<number>(g.nodes.length).fill(Infinity);
+    const done = new Array<boolean>(g.nodes.length).fill(false);
+    dist[s] = 0;
+    for (;;) {
+      let u = -1;
+      for (let k = 0; k < dist.length; k += 1) if (!done[k] && (u < 0 || (dist[k] as number) < (dist[u] as number))) u = k;
+      if (u < 0 || !Number.isFinite(dist[u] as number)) break;
+      done[u] = true;
+      for (const link of g.links(u)) {
+        if (banned.has(Math.min(u, link.to) + ':' + Math.max(u, link.to))) continue;
+        const next = (dist[u] as number) + link.cost;
+        if (next < (dist[link.to] as number)) dist[link.to] = next;
+      }
+    }
+    return dist[t] as number;
+  }
+
+  it('is non-null whenever an edge-disjoint route fits the cap, and every result meets the rules', () => {
+    const { g, nodes } = field();
+    expect(nodes.length).toBeGreaterThanOrEqual(100);
+    expect(nodes.length).toBeLessThanOrEqual(125);
+    const rng = createRng(2026);
+    let pairs = 0;
+    let oracleYes = 0;
+    let oracleNo = 0;
+    let maxShared = 0;
+    for (let attempt = 0; attempt < 4000 && pairs < 150; attempt += 1) {
+      const a = nodes[Math.floor(rng.next() * nodes.length)] as NavNode;
+      const b = nodes[Math.floor(rng.next() * nodes.length)] as NavNode;
+      const d = findPath(g, a.pos, b.pos);
+      if (d === null || d.nodes.length < 3) continue;
+      pairs += 1;
+      const banned = new Set<string>();
+      for (let i = 1; i < d.nodes.length; i += 1) {
+        const p = d.nodes[i - 1] as number;
+        const q = d.nodes[i] as number;
+        banned.add(Math.min(p, q) + ':' + Math.max(p, q));
+      }
+      let directNodeLength = 0;
+      for (let i = 1; i < d.nodes.length; i += 1) {
+        directNodeLength += g.links(d.nodes[i - 1] as number).find((l) => l.to === d.nodes[i])?.cost ?? 0;
+      }
+      const alt = shortestWithout(g, d.startNode, d.goalNode, banned);
+      const flank = findFlankPath(g, a.pos, b.pos, d, createRng(attempt));
+      if (alt <= NAV_CONFIG.FLANK_MAX_DETOUR * directNodeLength) {
+        oracleYes += 1;
+        expect(flank, 'an edge-disjoint route of length ' + alt + ' exists').not.toBeNull();
+      } else {
+        oracleNo += 1;
+      }
+      if (flank !== null) {
+        const shared = sharedLengthFraction(g, flank, d);
+        maxShared = Math.max(maxShared, shared);
+        expect(shared).toBeLessThan(NAV_CONFIG.FLANK_MAX_SHARED_FRACTION);
+        expect(new Set(flank.nodes).size).toBe(flank.nodes.length);
+        expect(flank.startNode).toBe(d.startNode);
+        expect(flank.goalNode).toBe(d.goalNode);
+      }
+    }
+    expect(pairs).toBe(150);
+    expect(oracleYes).toBeGreaterThan(30);
+    expect(oracleYes + oracleNo).toBe(150);
+    expect(maxShared).toBeLessThan(0.5);
+  }, 60000);
+
+  it('two flanks of one round differ when the first is passed as avoid (req-ai-flank AC2)', () => {
+    const { g, nodes } = field();
+    const rng = createRng(99);
+    let tried = 0;
+    let differed = 0;
+    let repeatedWithoutAvoid = 0;
+    for (let attempt = 0; attempt < 600 && tried < 40; attempt += 1) {
+      const a = nodes[Math.floor(rng.next() * nodes.length)] as NavNode;
+      const b = nodes[Math.floor(rng.next() * nodes.length)] as NavNode;
+      const d = findPath(g, a.pos, b.pos);
+      if (d === null || d.nodes.length < 3) continue;
+      const first = findFlankPath(g, a.pos, b.pos, d, createRng(attempt));
+      if (first === null) continue;
+      tried += 1;
+      // Control: without `avoid` the second draw may repeat the first route (the hazard of AC2).
+      const control = findFlankPath(g, a.pos, b.pos, d, createRng(attempt + 100000));
+      if (control !== null && control.nodes.join(',') === first.nodes.join(',')) repeatedWithoutAvoid += 1;
+      const second = findFlankPath(g, a.pos, b.pos, d, createRng(attempt + 100000), [first]);
+      if (second !== null) {
+        expect(second.nodes.join(',')).not.toBe(first.nodes.join(','));
+        differed += 1;
+      }
+    }
+    expect(tried).toBeGreaterThanOrEqual(20);
+    expect(differed).toBeGreaterThanOrEqual(10);
+    // The control shows the test can fail: without `avoid` some pairs repeat their first flank.
+    expect(repeatedWithoutAvoid).toBeGreaterThan(0);
+  }, 60000);
+});

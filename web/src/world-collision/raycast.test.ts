@@ -248,3 +248,50 @@ describe('hasLineOfSight (BR-WN-L1, L2, L4, T-WN-14, T-WN-15)', () => {
     );
   });
 });
+
+// A proof of no sight between spawns that stand on the floor (RW-WN-3, rule V2, T-WN-76). Both ends
+// are lifted by every sample height, the four height pairs are all tested, and a negative control
+// on open ground shows the proof can fail.
+describe('no-sight proof over the four height pairs (T-WN-76, rule V2)', () => {
+  const HEIGHTS: readonly number[] = [0.9, 1.65];
+  // Every pair of heights; one pair that sees is enough to deny a "no sight" claim.
+  let evaluatedPairs = 0;
+  function seenPairs(w: CollisionWorld, a: Vec3, b: Vec3): number {
+    let seen = 0;
+    for (const ha of HEIGHTS) {
+      for (const hb of HEIGHTS) {
+        evaluatedPairs += 1;
+        if (hasLineOfSight(w, v(a.x, a.y + ha, a.z), v(b.x, b.y + hb, b.z))) seen += 1;
+      }
+    }
+    return seen;
+  }
+
+  it('a full-height wall between two spawns on the floor blocks all four pairs, and open ground sees all four', () => {
+    const walled = world(FLOOR, box(-0.25, 0, -30, 0.25, 4, 30));
+    const open = world(FLOOR);
+    const a = v(-6, 0, 2);
+    const b = v(6, 0, -3);
+    expect(seenPairs(walled, a, b)).toBe(0);
+    // Negative control: the same four evaluations on open ground see.
+    expect(seenPairs(open, a, b)).toBe(4);
+    // Both proofs evaluated all four height pairs (a proof of zero pairs would pass vacuously).
+    expect(evaluatedPairs).toBe(8);
+  });
+
+  it('a 1.2 m crate hides the low sample ray only, so the proof must count the high pair as sight', () => {
+    const crate = world(FLOOR, box(-0.5, 0, -30, 0.5, 1.2, 30));
+    const a = v(-6, 0, 0);
+    const b = v(6, 0, 0);
+    // Lifted 0.9 to 0.9 is blocked; 1.65 to 1.65 passes over the crate; mixed pairs depend on the slope.
+    expect(hasLineOfSight(crate, v(-6, 0.9, 0), v(6, 0.9, 0))).toBe(false);
+    expect(hasLineOfSight(crate, v(-6, 1.65, 0), v(6, 1.65, 0))).toBe(true);
+    expect(seenPairs(crate, a, b)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('feet-level points fail open: a proof that skips the lift says no sight on open ground too', () => {
+    const open = world(FLOOR);
+    expect(hasLineOfSight(open, v(-6, 0, 0), v(6, 0, 0))).toBe(false);
+    expect(hasLineOfSight(open, v(-6, 0.001, 0), v(6, 0.001, 0))).toBe(true);
+  });
+});

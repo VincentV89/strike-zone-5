@@ -280,3 +280,147 @@ describe('barrel (T-WN-40)', () => {
     }
   });
 });
+
+// One-read snapshots (AM-DSN-WN-1; T-WND-1, T-WND-2). Each first-party argument object is read
+// once per field per call: a getter that answers differently from the second read on cannot change
+// the result. Plain property access stays (DV-WN-1); the accessors below only count and flip.
+function counted<T extends Record<string, number>>(
+  value: T,
+  flipAfter: number,
+  bad: number,
+): { readonly obj: T; readonly reads: Record<string, number> } {
+  const reads: Record<string, number> = {};
+  const obj: Record<string, number> = {};
+  for (const key of Object.keys(value)) {
+    reads[key] = 0;
+    Object.defineProperty(obj, key, {
+      enumerable: true,
+      get: () => {
+        reads[key] = (reads[key] ?? 0) + 1;
+        return (reads[key] ?? 0) > flipAfter ? bad : (value[key] as number);
+      },
+    });
+  }
+  return { obj: obj as T, reads };
+}
+
+function allFinite(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value === 'object' && value !== null) {
+    return Object.values(value).every((inner) => allFinite(inner));
+  }
+  return true;
+}
+
+interface ReadCase {
+  readonly name: string;
+  // Arguments by name; `run` receives the (possibly counted) objects.
+  readonly values: Record<string, Record<string, number>>;
+  readonly run: (o: Record<string, never>) => unknown;
+}
+
+const SHAPE_VALUES = { radius: SHAPE.radius, height: SHAPE.height };
+const READ_CASES: readonly ReadCase[] = [
+  {
+    name: 'moveCapsule',
+    values: { pos: { x: 0, y: 0, z: 0 }, vel: { x: 3, y: 0, z: 1 }, shape: SHAPE_VALUES, opts: OPTS },
+    run: (o) => moveCapsule(WORLD, o.pos, o.vel, o.shape, DT, o.opts),
+  },
+  {
+    name: 'raycast',
+    values: { origin: { x: 0, y: 1.5, z: 0 }, dir: { x: 1, y: 0, z: 0.1 } },
+    run: (o) => raycast(WORLD, o.origin, o.dir, 30),
+  },
+  {
+    name: 'hasLineOfSight',
+    values: { from: { x: 0, y: 1.5, z: 0 }, to: { x: 8, y: 1.5, z: 2 } },
+    run: (o) => hasLineOfSight(WORLD, o.from, o.to),
+  },
+  {
+    name: 'isCapsuleClear',
+    values: { pos: { x: 0, y: 0, z: 0 }, shape: SHAPE_VALUES },
+    run: (o) => isCapsuleClear(WORLD, o.pos, o.shape),
+  },
+  {
+    name: 'sweepCapsule',
+    values: { from: { x: 0, y: 0, z: 0 }, to: { x: 8, y: 0, z: 0 }, shape: SHAPE_VALUES },
+    run: (o) => sweepCapsule(WORLD, o.from, o.to, o.shape),
+  },
+  {
+    name: 'groundHeight',
+    values: { pos: { x: 0, y: 0.2, z: 0 }, shape: SHAPE_VALUES },
+    run: (o) => groundHeight(WORLD, o.pos, o.shape, 0.5, 0.5),
+  },
+];
+
+function runCase(c: ReadCase, flipAfter: number, bad: number): { result: unknown; threw: unknown; reads: Record<string, Record<string, number>> } {
+  const args: Record<string, Record<string, number>> = {};
+  const reads: Record<string, Record<string, number>> = {};
+  for (const [name, value] of Object.entries(c.values)) {
+    const made = counted(value, flipAfter, bad);
+    args[name] = made.obj;
+    reads[name] = made.reads;
+  }
+  try {
+    return { result: c.run(args as never), threw: undefined, reads };
+  } catch (e) {
+    return { result: undefined, threw: e, reads };
+  }
+}
+
+describe('one-read snapshots of first-party arguments (AM-DSN-WN-1, T-WND-1, T-WND-2)', () => {
+  it('reads every field of every argument object exactly once (T-WND-1)', () => {
+    let evaluated = 0;
+    for (const c of READ_CASES) {
+      const out = runCase(c, Infinity, NaN);
+      expect(out.threw, c.name).toBeUndefined();
+      for (const [arg, fields] of Object.entries(out.reads)) {
+        for (const [field, n] of Object.entries(fields)) {
+          expect(n, c.name + '.' + arg + '.' + field).toBe(1);
+          evaluated += 1;
+        }
+      }
+    }
+    expect(evaluated).toBe(39);
+  });
+
+  it('flip after N reads, N = 0 to 14, bad values NaN and 1e300: an InvariantError or the plain result (T-WND-2)', () => {
+    let evaluated = 0;
+    let threw = 0;
+    let equal = 0;
+    for (const c of READ_CASES) {
+      const base = runCase(c, Infinity, NaN);
+      for (const bad of [NaN, 1e300]) {
+        for (let flipAfter = 0; flipAfter <= 14; flipAfter += 1) {
+          const flipped = runCase(c, flipAfter, bad);
+          const label = c.name + ' flip after ' + flipAfter + ' to ' + bad;
+          if (flipped.threw !== undefined) {
+            expect(flipped.threw, label).toBeInstanceOf(InvariantError);
+            expect(flipAfter, label + ' throws only when the first read is bad').toBe(0);
+            threw += 1;
+          } else {
+            expect(allFinite(flipped.result), label).toBe(true);
+            expect(flipped.result, label).toEqual(base.result);
+            equal += 1;
+          }
+          evaluated += 1;
+        }
+      }
+    }
+    expect(evaluated).toBe(READ_CASES.length * 30);
+    expect(threw).toBe(READ_CASES.length * 2);
+    expect(equal).toBe(READ_CASES.length * 28);
+  });
+
+  it('negative control: a function that reads a coordinate twice is caught by the same detector (T-WND-2)', () => {
+    const twoRead = (p: Vec3): number => {
+      const first = p.x;
+      if (!(first >= -MAX && first <= MAX)) throw new InvariantError('first read is bad');
+      return p.x + 1;
+    };
+    const flipped = counted({ x: 2, y: 0, z: 0 }, 1, NaN);
+    expect(allFinite(twoRead(flipped.obj))).toBe(false);
+    expect(flipped.reads.x).toBe(2);
+    expect(allFinite(twoRead(v(2, 0, 0)))).toBe(true);
+  });
+});

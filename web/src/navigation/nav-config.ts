@@ -37,6 +37,8 @@ export const NAV_CONFIG = Object.freeze({
   FLANK_PENALTY_FACTORS: Object.freeze([0.25, 0.5, 1, 2, 4, 16, 1000000] as const),
   /** Budget of the tier D enumeration. Exact for graphs of at most 7 nodes. */
   FLANK_ENUM_EXPANSIONS: 2048,
+  /** Most routes findFlankPath takes as `avoid` (AM-DSN-WN-5). Judgement constant. */
+  MAX_AVOID: 16,
   /** Bot agent shape, equal to the player standing shape. Assumption OI-WN-3. */
   DEFAULT_AGENT: Object.freeze({ radius: 0.35, height: 1.8 }),
 } as const);

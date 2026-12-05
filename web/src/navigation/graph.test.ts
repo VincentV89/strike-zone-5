@@ -307,3 +307,33 @@ describe('nearestNode (BR-WN-N1 to N3, T-WN-28, T-WN-47)', () => {
     expect(nearestNode(h, v(2.5, 0.4, 0))).toBe(0);
   });
 });
+
+// Empty world, floorless world and reach (RW-WN-5, T-WN-78).
+describe('empty world and reach (T-WN-78)', () => {
+  it('an empty world with no nodes builds an empty graph, and every query answers with a sentinel', () => {
+    const empty = createCollisionWorld([], BOUNDS);
+    const g = buildNavGraph([], empty, OPTS);
+    expect(g.nodes.length).toBe(0);
+    expect(g.links(0)).toEqual([]);
+    expect(nearestNode(g, v(0, 0, 0))).toBe(-1);
+    expect(isConnected(g, 0, 0)).toBe(false);
+  });
+
+  it('a node in a world without an authored floor throws, naming the index only', () => {
+    const noFloor = createCollisionWorld([box(5, 0, 5, 6, 1, 6)], BOUNDS);
+    expect(message(() => buildNavGraph([node(0, 0, 0, 0)], noFloor, OPTS))).toBe('buildNavGraph: node is not valid: 0');
+  });
+
+  it('nearestNode reaches as far as maxLinkDist: 9.9 m found, 10.1 m not, with link range 10 (N4)', () => {
+    const w = createCollisionWorld([FLOOR], BOUNDS);
+    const g = buildNavGraph([node(0, 0, 0, 0)], w, { ...OPTS, maxLinkDist: 10 });
+    expect(nearestNode(g, v(9.9, 0, 0))).toBe(0);
+    expect(nearestNode(g, v(10.1, 0, 0))).toBe(-1);
+    // The boundary itself, on both axes, and a second range.
+    expect(nearestNode(g, v(10, 0, 0))).toBe(0);
+    expect(nearestNode(g, v(0, 0, -10))).toBe(0);
+    const near = buildNavGraph([node(0, 0, 0, 0)], w, { ...OPTS, maxLinkDist: 5 });
+    expect(nearestNode(near, v(5, 0, 0))).toBe(0);
+    expect(nearestNode(near, v(5.01, 0, 0))).toBe(-1);
+  });
+});
