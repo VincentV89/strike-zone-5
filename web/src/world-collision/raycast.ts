@@ -1,5 +1,5 @@
 // raycast and hasLineOfSight (business logic model 4.7, 4.8; rules BR-WN-R1 to R6, L1 to L4;
-// amendment AM-NFR-WN-6).
+// amendments AM-NFR-WN-6 and AM-DSN-WN-1).
 //
 // Boxes are tested inclusive and expanded by SLAB_EPS, so a ray through the seam between two
 // abutting boxes is blocked. A zero direction component is tested by an explicit range check on
@@ -158,6 +158,12 @@ export function hasLineOfSight(world: CollisionWorld, from: Vec3, to: Vec3): boo
   const len = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
   // Coincident points: sight exists when the point is not on or inside a solid (BR-WN-L1, L4).
   if (len <= COLLISION_CONFIG.LOS_END_EPS) return !pointOnOrInside(world, fx, fy, fz);
-  const hit = raycast(world, from, { x: ddx, y: ddy, z: ddz }, len - COLLISION_CONFIG.LOS_END_EPS);
+  // The judged locals go on as a fresh literal, so raycast never reads the caller's object again.
+  const hit = raycast(
+    world,
+    { x: fx, y: fy, z: fz },
+    { x: ddx, y: ddy, z: ddz },
+    len - COLLISION_CONFIG.LOS_END_EPS,
+  );
   return hit === null;
 }

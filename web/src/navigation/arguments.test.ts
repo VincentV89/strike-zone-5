@@ -224,3 +224,118 @@ describe('barrel (T-WN-40)', () => {
     expect(Object.getOwnPropertyNames(graph).sort()).toEqual(['internals', 'links', 'nodes']);
   });
 });
+
+// One-read snapshots (AM-DSN-WN-1; T-WND-1, T-WND-2). Each first-party point is read once per
+// field per call. A getter that answers differently from the second read on cannot change the
+// outcome, and no result holds a non-finite number. Plain property access stays (DV-WN-1).
+function counted(
+  value: Vec3,
+  flipAfter: number,
+): { readonly obj: Vec3; readonly reads: Record<'x' | 'y' | 'z', number> } {
+  const reads = { x: 0, y: 0, z: 0 };
+  const obj = {} as Record<'x' | 'y' | 'z', number>;
+  for (const key of ['x', 'y', 'z'] as const) {
+    Object.defineProperty(obj, key, {
+      enumerable: true,
+      get: () => {
+        reads[key] += 1;
+        return reads[key] > flipAfter ? NaN : value[key];
+      },
+    });
+  }
+  return { obj, reads };
+}
+
+function allFinite(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value === 'object' && value !== null) {
+    return Object.values(value).every((inner) => allFinite(inner));
+  }
+  return true;
+}
+
+describe('one-read snapshots of first-party points (AM-DSN-WN-1, T-WND-1, T-WND-2)', () => {
+  // A square of five nodes with two routes between node 0 and node 2.
+  const squareNodes = [node(0, -6, 0), node(1, 0, 0), node(2, 6, 0), node(3, 0, 6), node(4, 0, -6)];
+  const square = buildNavGraph(squareNodes, world, OPTS);
+  const squareFrom = v(-6, 0, 0);
+  const squareTo = v(6, 0, 0);
+  const squareDirect = findPath(square, squareFrom, squareTo) as NavPath;
+
+  interface PointCase {
+    readonly name: string;
+    readonly points: Record<string, Vec3>;
+    readonly run: (p: Record<string, Vec3>) => unknown;
+  }
+  const CASES: readonly PointCase[] = [
+    { name: 'findPath', points: { from: v(-3, 0, 0.5), to: v(4, 0, -0.5) }, run: (p) => findPath(graph, p.from as Vec3, p.to as Vec3) },
+    { name: 'nearestNode', points: { p: v(1, 0, 1) }, run: (p) => nearestNode(graph, p.p as Vec3) },
+    {
+      name: 'findFlankPath',
+      points: { from: squareFrom, to: squareTo },
+      run: (p) => findFlankPath(square, p.from as Vec3, p.to as Vec3, squareDirect, createRng(5)),
+    },
+    {
+      name: 'nodesHiddenFrom',
+      points: { attacker: v(0, 1.65, 3), center: v(0, 0, 0) },
+      run: (p) => nodesHiddenFrom(graph, world, p.attacker as Vec3, p.center as Vec3, 9),
+    },
+  ];
+
+  function runCase(c: PointCase, flipAfter: number) {
+    const args: Record<string, Vec3> = {};
+    const reads: Record<string, Record<'x' | 'y' | 'z', number>> = {};
+    for (const [name, value] of Object.entries(c.points)) {
+      const made = counted(value, flipAfter);
+      args[name] = made.obj;
+      reads[name] = made.reads;
+    }
+    try {
+      return { result: c.run(args), threw: undefined as unknown, reads };
+    } catch (e) {
+      return { result: undefined, threw: e, reads };
+    }
+  }
+
+  it('has a path, a flank route and a node for the fixtures, so the comparison is not empty', () => {
+    expect((runCase(CASES[0] as PointCase, Infinity).result as NavPath | null)?.nodes.length).toBeGreaterThan(0);
+    expect(runCase(CASES[1] as PointCase, Infinity).result).toBeGreaterThanOrEqual(0);
+    expect(runCase(CASES[2] as PointCase, Infinity).result).not.toBeNull();
+    expect(Array.isArray(runCase(CASES[3] as PointCase, Infinity).result)).toBe(true);
+  });
+
+  it('reads every coordinate of every point exactly once (T-WND-1)', () => {
+    let evaluated = 0;
+    for (const c of CASES) {
+      const out = runCase(c, Infinity);
+      expect(out.threw, c.name).toBeUndefined();
+      for (const [arg, fields] of Object.entries(out.reads)) {
+        for (const axis of ['x', 'y', 'z'] as const) {
+          expect(fields[axis], c.name + '.' + arg + '.' + axis).toBe(1);
+          evaluated += 1;
+        }
+      }
+    }
+    expect(evaluated).toBe(21);
+  });
+
+  it('a getter that turns NaN after K reads changes nothing for K of 1 or more and never gives a non-finite result (T-WND-2)', () => {
+    let evaluated = 0;
+    for (const c of CASES) {
+      const base = runCase(c, Infinity);
+      for (const flipAfter of [0, 1, 2, 3, 5, 80]) {
+        const flipped = runCase(c, flipAfter);
+        const label = c.name + ' flip after ' + flipAfter;
+        if (flipped.threw !== undefined) {
+          expect(flipped.threw, label).toBeInstanceOf(InvariantError);
+          expect(flipAfter, label + ' throws only when the first read is bad').toBe(0);
+        } else {
+          expect(allFinite(flipped.result), label).toBe(true);
+          if (flipAfter >= 1) expect(flipped.result, label).toEqual(base.result);
+        }
+        evaluated += 1;
+      }
+    }
+    expect(evaluated).toBe(CASES.length * 6);
+  });
+});

@@ -6,6 +6,7 @@ import type { Aabb, Capsule, Vec3 } from '../sim-core/index';
 import { createRng } from '../sim-core/index';
 import { COLLISION_CONFIG } from './collision-config';
 import { limitDisplacement, moveCapsule } from './move';
+import { isCapsuleClear } from './sweep';
 import type { CollisionWorld, MoveResult } from './world';
 import { createCollisionWorld } from './world';
 
@@ -361,5 +362,47 @@ describe('moveCapsule on a hand-built world (consumer fixtures)', () => {
     const literal: CollisionWorld = { solids: [FLOOR], bounds: BOUNDS };
     const r = moveCapsule(literal, v(0, 0, 0), v(1, 0, 0), SHAPE, DT, OPTS);
     expect(r.pos.x).toBeCloseTo(DT, 12);
+  });
+});
+
+// Stance and clearance (RW-WN-4, rule X1, T-WN-77): the caller never passes a shape that is not
+// clear at its pose, because the push-out may choose a long horizontal exit.
+describe('stance under a low ceiling (T-WN-77, rule X1)', () => {
+  const low = world(box(-10, 1.5, -10, 10, 2.5, 10));
+  const crouched: Capsule = { radius: 0.35, height: 1.2 };
+
+  it('tells standing not clear and crouched clear under a 1.5 m ceiling slab', () => {
+    expect(isCapsuleClear(low, v(0, 0, 0), SHAPE)).toBe(false);
+    expect(isCapsuleClear(low, v(0, 0, 0), crouched)).toBe(true);
+  });
+
+  it('a crouched capsule stays in place, and a standing shape that is not clear is pushed out sideways', () => {
+    const stay = moveCapsule(low, v(0, 0, 0), v(0, 0, 0), crouched, DT, OPTS);
+    expect(stay.pos).toEqual(v(0, 0, 0));
+    const forced = moveCapsule(low, v(0, 0, 0), v(0, 0, 0), SHAPE, DT, OPTS);
+    // Documented hazard: the exit is the slab edge, about ten metres away. A caller checks first.
+    expect(Math.abs(forced.pos.x) + Math.abs(forced.pos.z)).toBeGreaterThan(5);
+    expect(Number.isFinite(forced.pos.x)).toBe(true);
+  });
+});
+
+// A hand-made world with a NaN bound (RR-WND-1, T-WNN-4). CollisionWorld is not stamped, so
+// moveCapsule does not validate it: the pose comes back with a NaN component and nothing throws.
+// This pins today's behaviour; a change to a finite pose or a throw makes this test red on purpose,
+// so the change is seen. Consumers build worlds with createCollisionWorld and keep finite-state gates.
+describe('hand-made world with a NaN bound (RR-WND-1, T-WNN-4)', () => {
+  it('returns a non-finite pose without throwing', () => {
+    const real = world();
+    const broken: CollisionWorld = {
+      solids: real.solids,
+      bounds: { min: { x: NaN, y: -1, z: -50 }, max: { x: 50, y: 20, z: 50 } },
+    };
+    let out: MoveResult | undefined;
+    expect(() => {
+      out = moveCapsule(broken, v(0, 0, 0), v(1, 0, 0), SHAPE, DT, OPTS);
+    }).not.toThrow();
+    expect(Number.isNaN(out?.pos.x)).toBe(true);
+    // The same call on the real world is finite, so the NaN comes from the bound only.
+    expect(Number.isFinite(moveCapsule(real, v(0, 0, 0), v(1, 0, 0), SHAPE, DT, OPTS).pos.x)).toBe(true);
   });
 });

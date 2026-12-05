@@ -20,8 +20,9 @@ describe('NAV_CONFIG', () => {
     expect(NAV_CONFIG.FLANK_POOL_SIZE).toBe(5);
     expect(NAV_CONFIG.FLANK_PENALTY_FACTORS).toEqual([0.25, 0.5, 1, 2, 4, 16, 1000000]);
     expect(NAV_CONFIG.FLANK_ENUM_EXPANSIONS).toBe(2048);
+    expect(NAV_CONFIG.MAX_AVOID).toBe(16);
     expect(NAV_CONFIG.DEFAULT_AGENT).toEqual({ radius: 0.35, height: 1.8 });
-    expect(Object.getOwnPropertyNames(NAV_CONFIG).length).toBe(14);
+    expect(Object.getOwnPropertyNames(NAV_CONFIG).length).toBe(15);
   });
 
   it('is deeply frozen', () => {

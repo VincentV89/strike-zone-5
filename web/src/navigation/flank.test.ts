@@ -306,3 +306,297 @@ describe('findFlankPath against brute force on random graphs of 4 to 7 nodes (T-
     expect(checked).toBeGreaterThanOrEqual(10);
   }, 60000);
 });
+
+// One-read id lists (AM-DSN-WN-2 and AM-DSN-WN-6; T-WND-3 to T-WND-5). The list of a path is read
+// through descriptors, by index, once per entry, and its length is bounded by the node count.
+describe('findFlankPath and sharedLengthFraction: one-read id lists (T-WND-3 to T-WND-5)', () => {
+  const rng = stubRng([0]);
+  const NOT_VALID = 'findFlankPath: direct is not a valid path';
+  const NOT_PATHS = 'sharedLengthFraction: a and b must be paths';
+  // A proxy over a copy of the list that records every descriptor read and every get.
+  function spyList(list: readonly number[], lengthAnswer?: number): { proxy: number[]; keys: string[]; gets: string[] } {
+    const keys: string[] = [];
+    const gets: string[] = [];
+    const proxy = new Proxy(list.slice(), {
+      getOwnPropertyDescriptor(target, key) {
+        keys.push(String(key));
+        const d = Reflect.getOwnPropertyDescriptor(target, key);
+        return key === 'length' && lengthAnswer !== undefined && d !== undefined ? { ...d, value: lengthAnswer } : d;
+      },
+      get(target, key, receiver) {
+        gets.push(String(key));
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    return { proxy, keys, gets };
+  }
+
+  it('rejects a list longer than the node count without reading any entry (T-WND-3)', () => {
+    const n = rooms.nodes.length;
+    const long = { ...direct, nodes: new Array(n + 1).fill(0) };
+    expect(message(() => findFlankPath(rooms, FROM, TO, long, rng))).toBe(NOT_VALID);
+    expect(message(() => sharedLengthFraction(rooms, long, direct))).toBe(NOT_PATHS);
+    expect(message(() => sharedLengthFraction(rooms, direct, long))).toBe(NOT_PATHS);
+    // A list exactly as long as the node count is still read.
+    const exact: number[] = [];
+    for (let i = 0; i < n; i += 1) exact.push(i);
+    expect(sharedLengthFraction(rooms, { ...direct, nodes: exact }, { ...direct, nodes: exact })).toBeGreaterThan(0);
+  });
+
+  it('rejects hostile lengths in constant time: a proxy over [] reporting 1e9, a sparse 4e9 array (T-WND-3)', () => {
+    const lying = spyList([], 1e9);
+    expect(message(() => findFlankPath(rooms, FROM, TO, { ...direct, nodes: lying.proxy }, rng))).toBe(NOT_VALID);
+    expect(lying.keys).toEqual(['length']);
+    expect(lying.gets).toEqual([]);
+    const sparse: number[] = [];
+    sparse.length = 4_000_000_000;
+    // No clock in a core test: a loop over 4e9 entries would end the row at its deadline.
+    expect(message(() => findFlankPath(rooms, FROM, TO, { ...direct, nodes: sparse }, rng))).toBe(NOT_VALID);
+    expect(message(() => sharedLengthFraction(rooms, { ...direct, nodes: sparse }, direct))).toBe(NOT_PATHS);
+    for (const bad of [-1, 1.5, NaN, Infinity, '3']) {
+      const odd = spyList([1, 2], bad as number);
+      expect(message(() => findFlankPath(rooms, FROM, TO, { ...direct, nodes: odd.proxy }, rng)), String(bad)).toBe(NOT_VALID);
+    }
+  });
+
+  it('reads each entry by descriptor exactly once and never through an iterator or a plain get (T-WND-4)', () => {
+    const spy = spyList(direct.nodes);
+    const flank = findFlankPath(rooms, FROM, TO, { ...direct, nodes: spy.proxy }, stubRng([0]));
+    expect(flank).not.toBeNull();
+    const expected = ['length', ...direct.nodes.map((_, i) => String(i))];
+    expect(spy.keys.slice().sort()).toEqual(expected.slice().sort());
+    expect(spy.gets).toEqual([]);
+    const spyA = spyList(direct.nodes);
+    const spyB = spyList([1, 0, 3]);
+    sharedLengthFraction(rooms, { ...direct, nodes: spyA.proxy }, { ...direct, nodes: spyB.proxy });
+    expect(spyA.keys.length).toBe(direct.nodes.length + 1);
+    expect(spyB.keys.length).toBe(4);
+    expect(spyA.gets.concat(spyB.gets)).toEqual([]);
+  });
+
+  it('ignores an own Symbol.iterator on the list (T-WND-4)', () => {
+    const plain = findFlankPath(rooms, FROM, TO, direct, stubRng([0]));
+    const nodes = direct.nodes.slice();
+    Object.defineProperty(nodes, Symbol.iterator, {
+      value: function* () {
+        yield 99;
+      },
+    });
+    const hacked = findFlankPath(rooms, FROM, TO, { ...direct, nodes }, stubRng([0]));
+    expect(hacked).toEqual(plain);
+    expect(sharedLengthFraction(rooms, { ...direct, nodes }, direct)).toBeCloseTo(1, 12);
+  });
+
+  it('gives the same result when the list changes after the call started (T-WND-4)', () => {
+    // The entries are read once into a private copy: a trap that answers differently from the
+    // second read of an index on cannot change the outcome.
+    const counts = new Map<string, number>();
+    const target = direct.nodes.slice();
+    const proxy = new Proxy(target, {
+      getOwnPropertyDescriptor(t, key) {
+        const seen = (counts.get(String(key)) ?? 0) + 1;
+        counts.set(String(key), seen);
+        const d = Reflect.getOwnPropertyDescriptor(t, key);
+        return seen > 1 && d !== undefined && key !== 'length' ? { ...d, value: 99 } : d;
+      },
+    });
+    const flank = findFlankPath(rooms, FROM, TO, { ...direct, nodes: proxy }, stubRng([0]));
+    expect(flank).toEqual(findFlankPath(rooms, FROM, TO, direct, stubRng([0])));
+  });
+
+  it('gates the waypoints length by one descriptor read (T-WND-5)', () => {
+    const revoked = Proxy.revocable([], {});
+    revoked.revoke();
+    const hostile: unknown[] = [revoked.proxy, { length: 5 }, [], 'abc', null, 7];
+    hostile.forEach((bad, index) => {
+      expect(message(() => findFlankPath(rooms, FROM, TO, { ...direct, waypoints: bad } as unknown as NavPath, rng)), 'case ' + index).toBe(NOT_VALID);
+    });
+    const spy = spyList(direct.waypoints as unknown as number[]);
+    const proxyPath = { ...direct, waypoints: spy.proxy as unknown as NavPath['waypoints'] };
+    expect(findFlankPath(rooms, FROM, TO, proxyPath, stubRng([0]))).not.toBeNull();
+    expect(spy.keys.filter((k) => k === 'length').length).toBe(1);
+    expect(spy.keys.filter((k) => k === '0').length).toBe(1);
+    expect(spy.keys.filter((k) => k === String(direct.waypoints.length - 1)).length).toBe(1);
+    // A list the right length with an end that differs still reaches the end-point rule.
+    const shifted = { ...direct, waypoints: [...direct.waypoints.slice(0, -1), v(8, 0, 1)] };
+    expect(message(() => findFlankPath(rooms, FROM, TO, shifted, rng))).toBe(
+      'findFlankPath: from and to must equal the end waypoints of direct',
+    );
+  });
+
+  it('keeps the literals of the committed tests for an empty list and a bad id (T-WND-5)', () => {
+    expect(message(() => findFlankPath(rooms, FROM, TO, { ...direct, nodes: [] }, rng))).toBe(NOT_VALID);
+    expect(message(() => findFlankPath(rooms, FROM, TO, { ...direct, nodes: [0, 1.5] }, rng))).toBe('findFlankPath: direct holds an invalid node id');
+    const holey: number[] = [0, 1, 2];
+    delete holey[1];
+    expect(message(() => findFlankPath(rooms, FROM, TO, { ...direct, nodes: holey }, rng))).toBe(
+      'findFlankPath: direct holds an invalid node id',
+    );
+  });
+});
+
+// The avoid parameter (RW-WN-1, AM-DSN-WN-5; T-WN-72, T-WN-74, T-WN-75, T-WND-10). The caller passes
+// the flank routes it used before; none of them is a candidate, so two flanks in one round differ
+// whenever a second qualifying route exists (req-ai-flank AC2).
+describe('findFlankPath: the avoid parameter (T-WN-72, T-WN-74, T-WN-75, T-WND-10)', () => {
+  const NOT_LIST = 'findFlankPath: avoid is not a list of at most 16 paths';
+  const NOT_PATH = 'findFlankPath: avoid holds something that is not a path';
+  const BAD_ID = 'findFlankPath: avoid holds an invalid node id';
+  const open = createCollisionWorld([FLOOR], BOUNDS);
+
+  it('keeps the limit of the list equal to NAV_CONFIG.MAX_AVOID, and the message names it (T-WND-10)', () => {
+    expect(NAV_CONFIG.MAX_AVOID).toBe(16);
+    expect(NOT_LIST).toContain(String(NAV_CONFIG.MAX_AVOID));
+  });
+
+  it('gives the committed result for an omitted, undefined and empty list (T-WN-74)', () => {
+    const plain = findFlankPath(rooms, FROM, TO, direct, createRng(31));
+    expect(plain).not.toBeNull();
+    expect(findFlankPath(rooms, FROM, TO, direct, createRng(31), undefined)).toEqual(plain);
+    expect(findFlankPath(rooms, FROM, TO, direct, createRng(31), [])).toEqual(plain);
+    // Every seed: the optional argument is inert when it is empty.
+    for (let seed = 0; seed < 40; seed += 1) {
+      expect(findFlankPath(rooms, FROM, TO, direct, createRng(seed), [])).toEqual(
+        findFlankPath(rooms, FROM, TO, direct, createRng(seed)),
+      );
+    }
+  });
+
+  it('excludes an avoided route in every tier: result is the best remaining qualifying route or null (T-WN-72)', () => {
+    const rng = createRng(4242);
+    let graphs = 0;
+    let alternative = 0;
+    let exhausted = 0;
+    for (let attempt = 0; attempt < 6000 && graphs < 240; attempt += 1) {
+      const count = 4 + Math.floor(rng.next() * 4);
+      const nodes: NavNode[] = [];
+      for (let i = 0; i < count; i += 1) nodes.push(node(i, rng.next() * 20 - 10, 0, rng.next() * 20 - 10));
+      const g = buildNavGraph(nodes, open, { ...OPTS, maxLinkDist: 8 + rng.next() * 4 });
+      const a = nodes[Math.floor(rng.next() * count)] as NavNode;
+      const b = nodes[Math.floor(rng.next() * count)] as NavNode;
+      const d = findPath(g, a.pos, b.pos);
+      if (d === null || d.nodes.length < 3) continue;
+      const all = qualifying(g, d);
+      if (all.length === 0) continue;
+      graphs += 1;
+      const first = findFlankPath(g, a.pos, b.pos, d, stubRng([0])) as NavPath;
+      const remaining = all.filter((r) => r.join(',') !== first.nodes.join(','));
+      const draws = stubRng([0]);
+      const second = findFlankPath(g, a.pos, b.pos, d, draws, [first]);
+      if (remaining.length === 0) {
+        expect(second, 'nothing else qualifies').toBeNull();
+        expect(draws.calls.length, 'no draw for null').toBe(0);
+        exhausted += 1;
+      } else {
+        expect(second, 'another route qualifies: ' + remaining.length).not.toBeNull();
+        expect(second?.nodes.join(',')).not.toBe(first.nodes.join(','));
+        expect(remaining.some((r) => r.join(',') === (second?.nodes ?? []).join(','))).toBe(true);
+        expect(draws.calls[0]).toBeLessThanOrEqual(Math.min(NAV_CONFIG.FLANK_POOL_SIZE, remaining.length));
+        alternative += 1;
+      }
+    }
+    expect(graphs).toBeGreaterThanOrEqual(200);
+    expect(alternative).toBeGreaterThan(20);
+    expect(exhausted).toBeGreaterThan(5);
+  }, 60000);
+
+  it('never repeats an avoided route on two doors and returns null without a draw once both are avoided (T-WN-72)', () => {
+    const first = findFlankPath(rooms, FROM, TO, direct, stubRng([0])) as NavPath;
+    const rng = stubRng([0]);
+    const second = findFlankPath(rooms, FROM, TO, direct, rng, [first]);
+    if (second !== null) {
+      expect(second.nodes.join(',')).not.toBe(first.nodes.join(','));
+      const third = findFlankPath(rooms, FROM, TO, direct, rng, [first, second]);
+      if (third !== null) expect([first, second].map((p) => p.nodes.join(','))).not.toContain(third.nodes.join(','));
+    }
+    const everything: NavPath[] = [];
+    for (let k = 0; k < NAV_CONFIG.FLANK_POOL_SIZE; k += 1) {
+      const route = findFlankPath(rooms, FROM, TO, direct, stubRng([k % 2]), everything);
+      if (route === null) break;
+      everything.push(route);
+    }
+    const none = stubRng([0]);
+    expect(findFlankPath(rooms, FROM, TO, direct, none, everything)).toBeNull();
+    expect(none.calls.length).toBe(0);
+  });
+
+  it('accepts up to 16 paths and rejects 17, with its own literal (T-WND-10)', () => {
+    const sixteen = new Array(16).fill(direct);
+    expect(() => findFlankPath(rooms, FROM, TO, direct, stubRng([0]), sixteen)).not.toThrow();
+    expect(message(() => findFlankPath(rooms, FROM, TO, direct, stubRng([0]), new Array(17).fill(direct)))).toBe(NOT_LIST);
+  });
+
+  it('rejects a list that is not a real list of at most 16 entries (T-WND-10)', () => {
+    const revoked = Proxy.revocable([], {});
+    revoked.revoke();
+    const lying = new Proxy([], {
+      getOwnPropertyDescriptor(target, key) {
+        const d = Reflect.getOwnPropertyDescriptor(target, key);
+        return key === 'length' && d !== undefined ? { ...d, value: 1e9 } : d;
+      },
+    });
+    const hostile: unknown[] = [null, 'abc', 5, { length: 1 }, lying, revoked.proxy, Object.assign([], { length: 4_000_000_000 })];
+    hostile.forEach((bad, index) => {
+      expect(message(() => findFlankPath(rooms, FROM, TO, direct, stubRng([0]), bad as NavPath[])), 'case ' + index).toBe(NOT_LIST);
+    });
+  });
+
+  it('rejects an entry that is not a path and an entry with an invalid id (T-WND-10, T-WN-75)', () => {
+    const notPaths: unknown[] = [7, null, 'x', {}, { nodes: 'abc' }, { nodes: new Array(rooms.nodes.length + 1).fill(0) }];
+    notPaths.forEach((bad, index) => {
+      expect(message(() => findFlankPath(rooms, FROM, TO, direct, stubRng([0]), [bad as NavPath])), 'case ' + index).toBe(NOT_PATH);
+    });
+    for (const id of [999, -1, 1.5, '1', NaN]) {
+      expect(message(() => findFlankPath(rooms, FROM, TO, direct, stubRng([0]), [{ ...direct, nodes: [0, id as number] }])), String(id)).toBe(BAD_ID);
+    }
+    // A path of a bigger graph is caught only through an id outside this graph (T-WN-75).
+    const bigger = buildNavGraph(
+      Array.from({ length: 12 }, (_, i) => node(i, -10 + 2 * i, 0, 20)),
+      open,
+      OPTS,
+    );
+    const foreign = findPath(bigger, v(-10, 0, 20), v(12, 0, 20)) as NavPath;
+    expect(Math.max(...foreign.nodes)).toBeGreaterThanOrEqual(rooms.nodes.length);
+    expect(message(() => findFlankPath(rooms, FROM, TO, direct, stubRng([0]), [foreign]))).toBe(BAD_ID);
+    // In-range ids from another graph are accepted: they can only exclude a route that matches.
+    expect(() => findFlankPath(rooms, FROM, TO, direct, stubRng([0]), [{ ...direct, nodes: [0, 1] }])).not.toThrow();
+  });
+
+  it('reads each avoided entry once and its list by index, and ignores an iterator (T-WND-10)', () => {
+    const keys: string[] = [];
+    const first = findFlankPath(rooms, FROM, TO, direct, stubRng([0])) as NavPath;
+    const list: NavPath[] = [first];
+    const spied = new Proxy(list, {
+      getOwnPropertyDescriptor(t, key) {
+        keys.push(String(key));
+        return Reflect.getOwnPropertyDescriptor(t, key);
+      },
+      get(t, key, r) {
+        keys.push('get:' + String(key));
+        return Reflect.get(t, key, r);
+      },
+    });
+    const out = findFlankPath(rooms, FROM, TO, direct, stubRng([0]), spied);
+    expect(keys.sort()).toEqual(['0', 'length']);
+    const plain = findFlankPath(rooms, FROM, TO, direct, stubRng([0]), [first]);
+    expect(out).toEqual(plain);
+    Object.defineProperty(list, Symbol.iterator, {
+      value: function* () {
+        yield { nodes: [0] };
+      },
+    });
+    expect(findFlankPath(rooms, FROM, TO, direct, stubRng([0]), list)).toEqual(plain);
+  });
+
+  it('throws before every sentinel return, and after the generator check (T-WND-10)', () => {
+    const one = findPath(rooms, v(-8, 0, 0.5), v(-8.5, 0, -0.5)) as NavPath;
+    const rng = stubRng([0]);
+    // A direct path of one node would give null, but a bad avoid still throws.
+    expect(message(() => findFlankPath(rooms, v(-8, 0, 0.5), v(-8.5, 0, -0.5), one, rng, [7] as unknown as NavPath[]))).toBe(NOT_PATH);
+    expect(rng.calls.length).toBe(0);
+    // The generator is checked first.
+    expect(message(() => findFlankPath(rooms, FROM, TO, direct, {} as unknown as Rng, [7] as unknown as NavPath[]))).toBe(
+      'findFlankPath: rng has no nextInt',
+    );
+  });
+});

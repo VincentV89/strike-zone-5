@@ -276,7 +276,8 @@ export function nearestNode(g: NavGraph, p: Vec3): number {
   const py = p.y;
   const pz = p.z;
   if (!isPointBounded(px, py, pz)) fail('nearestNode: p is not a bounded finite point');
-  return nearestNodeDir(gi, p, 'depart');
+  // One read: the judged numbers go on as a frozen literal (AM-DSN-WN-1).
+  return nearestNodeDir(gi, Object.freeze({ x: px, y: py, z: pz }), 'depart');
 }
 
 export function isConnected(g: NavGraph, a: number, b: number): boolean {

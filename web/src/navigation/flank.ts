@@ -1,5 +1,5 @@
 // findFlankPath, sharedLengthFraction (business logic model 5.5; rules BR-WN-F1 to F9, D-WN-12,
-// D-WN-25, D-WN-27; amendment AM-NFR-WN-9, SDD-WN-14).
+// D-WN-25, D-WN-27; amendments AM-NFR-WN-9, AM-DSN-WN-2 and AM-DSN-WN-6).
 //
 // Candidate routes come from four deterministic tiers: (A) via-point routes, (B) penalised routes
 // for each penalty factor on the direct route's edges, (C) the shortest route that avoids every
@@ -11,7 +11,10 @@
 //
 // Guarantees: G1 soundness. G2 non-null whenever a route that avoids every direct edge fits the
 // length cap. G3 exact for graphs of at most 7 nodes. Above 7 nodes the search is best-effort and
-// maps prove one flank pair each (limitation L-WN-3).
+// maps prove one flank pair each (limitation L-WN-3). G4: a route listed in the optional `avoid`
+// argument (at most NAV_CONFIG.MAX_AVOID paths of this graph) is never returned, in any tier, so a
+// caller that passes its previous flank gets a different one whenever a second route qualifies;
+// the result is null, without a draw, when nothing else qualifies (req-ai-flank AC2, RW-WN-1).
 
 import type { Rng, Vec3 } from '../sim-core/index';
 import { distance } from '../sim-core/index';
@@ -75,21 +78,33 @@ function sharedFraction(gi: GraphInternals, route: readonly number[], marks: Uin
   return total > 0 ? shared / total : 0;
 }
 
+// The ids of a path list as a fresh array, or a tag. The length is read once by descriptor and must
+// be an integer in [0, count] (a simple path never holds more nodes than the graph), so a hostile
+// length costs nothing; each entry is read once by descriptor, by index, never through an iterator.
+// 'shape' means not a real list or a bad length, 'id' means an entry that is not a node id.
+function snapshotIds(list: unknown, count: number): number[] | 'shape' | 'id' {
+  const length = readOwn(list, 'length');
+  if (!(typeof length === 'number' && Number.isInteger(length) && length >= 0 && length <= count)) {
+    return 'shape';
+  }
+  const out: number[] = [];
+  for (let i = 0; i < length; i += 1) {
+    const id = readOwn(list, '' + i);
+    if (typeof id !== 'number' || !isNodeId(id, count)) return 'id';
+    out.push(id);
+  }
+  return out;
+}
+
 export function sharedLengthFraction(g: NavGraph, a: NavPath, b: NavPath): number {
   const gi = readGraph(g);
   if (gi === undefined) fail('sharedLengthFraction: g was not built by buildNavGraph');
-  const aNodes = readOwn(a, 'nodes');
-  const bNodes = readOwn(b, 'nodes');
-  if (!Array.isArray(aNodes) || !Array.isArray(bNodes)) {
-    fail('sharedLengthFraction: a and b must be paths');
-  }
   const n = gi.nodes.length;
-  for (const id of aNodes) {
-    if (!isNodeId(id, n)) fail('sharedLengthFraction: a holds an invalid node id');
-  }
-  for (const id of bNodes) {
-    if (!isNodeId(id, n)) fail('sharedLengthFraction: b holds an invalid node id');
-  }
+  const aNodes = snapshotIds(readOwn(a, 'nodes'), n);
+  const bNodes = snapshotIds(readOwn(b, 'nodes'), n);
+  if (aNodes === 'shape' || bNodes === 'shape') fail('sharedLengthFraction: a and b must be paths');
+  if (aNodes === 'id') fail('sharedLengthFraction: a holds an invalid node id');
+  if (bNodes === 'id') fail('sharedLengthFraction: b holds an invalid node id');
   if (aNodes.length < 2) return 0;
   return sharedFraction(gi, aNodes, markEdges(gi, bNodes));
 }
@@ -182,12 +197,32 @@ function compareCandidates(
   return compareSequences(a.seq, b.seq);
 }
 
+// The routes of `avoid` as fresh id arrays. Omitted means none. Every throw of the argument comes
+// here, before any sentinel return of findFlankPath (AM-DSN-WN-5).
+function snapshotAvoid(avoid: unknown, count: number): number[][] {
+  if (avoid === undefined) return [];
+  const length = readOwn(avoid, 'length');
+  const limit = NAV_CONFIG.MAX_AVOID;
+  if (!(typeof length === 'number' && Number.isInteger(length) && length >= 0 && length <= limit)) {
+    fail('findFlankPath: avoid is not a list of at most 16 paths');
+  }
+  const out: number[][] = [];
+  for (let i = 0; i < length; i += 1) {
+    const ids = snapshotIds(readOwn(readOwn(avoid, '' + i), 'nodes'), count);
+    if (ids === 'shape') fail('findFlankPath: avoid holds something that is not a path');
+    if (ids === 'id') fail('findFlankPath: avoid holds an invalid node id');
+    out.push(ids);
+  }
+  return out;
+}
+
 export function findFlankPath(
   g: NavGraph,
   from: Vec3,
   to: Vec3,
   direct: NavPath,
   rng: Rng,
+  avoid?: readonly NavPath[],
 ): NavPath | null {
   const gi = readGraph(g);
   if (gi === undefined) fail('findFlankPath: g was not built by buildNavGraph');
@@ -200,21 +235,24 @@ export function findFlankPath(
   if (!isPointBounded(fx, fy, fz)) fail('findFlankPath: from is not a bounded finite point');
   if (!isPointBounded(tx, ty, tz)) fail('findFlankPath: to is not a bounded finite point');
   const n = gi.nodes.length;
-  const nodes = readOwn(direct, 'nodes');
+  const nodes = snapshotIds(readOwn(direct, 'nodes'), n);
   const waypoints = readOwn(direct, 'waypoints');
+  const waypointCount = readOwn(waypoints, 'length');
   const startNode = readOwn(direct, 'startNode');
   const goalNode = readOwn(direct, 'goalNode');
-  if (!Array.isArray(nodes) || !Array.isArray(waypoints) || nodes.length < 1) {
+  if (
+    nodes === 'shape' ||
+    !(typeof waypointCount === 'number' && Number.isInteger(waypointCount) && waypointCount >= 1)
+  ) {
     fail('findFlankPath: direct is not a valid path');
   }
-  for (const id of nodes) {
-    if (!isNodeId(id, n)) fail('findFlankPath: direct holds an invalid node id');
-  }
+  if (nodes === 'id') fail('findFlankPath: direct holds an invalid node id');
+  if (nodes.length < 1) fail('findFlankPath: direct is not a valid path');
   if (startNode !== nodes[0] || goalNode !== nodes[nodes.length - 1]) {
     fail('findFlankPath: direct start and goal nodes do not match its node list');
   }
   const first = readOwn(waypoints, '0');
-  const last = readOwn(waypoints, '' + (waypoints.length - 1));
+  const last = readOwn(waypoints, '' + (waypointCount - 1));
   if (
     readOwn(first, 'x') !== fx ||
     readOwn(first, 'y') !== fy ||
@@ -228,6 +266,7 @@ export function findFlankPath(
   if (typeof rng !== 'object' || rng === null || typeof rng.nextInt !== 'function') {
     fail('findFlankPath: rng has no nextInt');
   }
+  const avoided = snapshotAvoid(avoid, n);
   if (nodes.length < 2) return null;
 
   const s: number = nodes[0];
@@ -240,6 +279,9 @@ export function findFlankPath(
 
   const accept = (route: readonly number[], length: number): boolean => {
     if (!(length <= maxLength)) return false;
+    for (const other of avoided) {
+      if (compareSequences(route, other) === 0) return false;
+    }
     stamp += 1;
     for (const id of route) {
       if (at(seen, id) === stamp) return false;
@@ -285,7 +327,10 @@ export function findFlankPath(
   if (!(Number.isInteger(pick) && pick >= 0 && pick < pool.length)) {
     fail('findFlankPath: rng draw out of range');
   }
-  return buildPath(gi, at(pool, pick), from, to);
+  // One read: the judged numbers go on as frozen literals (AM-DSN-WN-1).
+  const start: Vec3 = Object.freeze({ x: fx, y: fy, z: fz });
+  const goal: Vec3 = Object.freeze({ x: tx, y: ty, z: tz });
+  return buildPath(gi, at(pool, pick), start, goal);
 }
 
 // Keeps the accepted routes, sorted by (length, sequence), without duplicates, at most
