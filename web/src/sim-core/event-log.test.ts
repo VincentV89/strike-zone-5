@@ -145,3 +145,14 @@ describe('isolation and bounded growth (ST-5)', () => {
     expect(actual).toEqual(expected);
   });
 });
+
+describe('drain returns the emitted objects (T-NFR-SC-4, SEC-SC-16)', () => {
+  it('hands back the same object, neither copied nor frozen', () => {
+    const log = new EventLog();
+    const event = phase(5);
+    log.emit(event);
+    const [drained] = log.drain();
+    expect(drained).toBe(event);
+    expect(Object.isFrozen(event)).toBe(false);
+  });
+});

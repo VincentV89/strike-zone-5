@@ -1,9 +1,11 @@
 // The public surface of sim-core (decision D-16, rule BR-A1, requirement SEC-SC-12).
 //
 // Other features import sim-core only through this file, by relative path and without a deep
-// path (../sim-core or ../sim-core/index). Names exported by the unit's files for its own tests
-// (Sfc32, seedState, mix32, hashLabel, childKey, typeLabel) are not re-exported here. A new
-// export is a contract change: update the name list in barrel.test.ts in the same review.
+// path, and always with the text ../sim-core/index. The bare directory ../sim-core is refused
+// by scripts/lib/import-graph.mjs (upward-edge) and by the SCAN-10 test. Names exported by the
+// unit's files for its own tests (Sfc32, seedState, mix32, hashLabel, childKey, typeLabel) are
+// not re-exported here. A new export is a contract change: update the name list in
+// barrel.test.ts in the same review.
 
 export {
   DEFAULT_MAX_CATCH_UP_STEPS,
