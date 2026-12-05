@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BOT_COUNTS } from '../match-setup/index';
 import { ConfigInvariantError } from '../settings/index';
 import {
   FrameTelemetry,
@@ -253,5 +254,122 @@ describe('reset and memory (BR-TL-08, BR-TL-09)', () => {
     const row = telemetry.reportRow(CTX);
     expect(Object.isFrozen(row)).toBe(true);
     expect(telemetry.reportRow(CTX)).not.toBe(row);
+  });
+});
+
+describe('bots ceiling (AM-SDD-SC-2, T-NFR-SC-02)', () => {
+  const sample = (): FrameTelemetry => fill(new FrameTelemetry(), repeat(16.5, 60));
+
+  it('T-NFR-SC-02 measures 1 and 20 bots and rejects 0, 21, 1e308, 2.5, NaN and a string', () => {
+    for (const bots of [1, 20]) {
+      const row = sample().reportRow({ machine: 'GPU-A', preset: 'low', bots });
+      expect(row.status, String(bots)).toBe('measured');
+    }
+    const bad: unknown[] = [0, 21, 1e308, 2.5, Number.NaN, '5'];
+    for (const bots of bad) {
+      const row = sample().reportRow({ machine: 'GPU-A', preset: 'low', bots: bots as number });
+      expect(row.status, String(bots)).toBe('not-run');
+      expect(row.notRunReason, String(bots)).toBe('bots-invalid');
+    }
+    expect(bad).toHaveLength(6);
+  });
+
+  it('T-NFR-SC-02 the ceiling equals the largest BOT_COUNTS member (parity with match-setup)', () => {
+    const largest = Math.max(...BOT_COUNTS);
+    expect(largest).toBe(20);
+    const at = sample().reportRow({ machine: 'm', preset: 'low', bots: largest });
+    const over = sample().reportRow({ machine: 'm', preset: 'low', bots: largest + 1 });
+    expect(at.status).toBe('measured');
+    expect(over.notRunReason).toBe('bots-invalid');
+  });
+});
+
+describe('machine text scan limit (AM-SDD-SC-3, AM-SDD-SC-4, T-NFR-SC-03)', () => {
+  const controls = (n: number): string => '\u0001'.repeat(n);
+
+  it('T-NFR-SC-03 a million characters give 120 units (hang guard, not performance evidence)', { timeout: 2000 }, () => {
+    expect(sanitizeMachineText('x'.repeat(1_000_000))).toBe('x'.repeat(MACHINE_MAX_CODE_POINTS));
+  });
+
+  it('T-NFR-SC-03 the corrected boundary cases (zero-based index of the first kept unit)', () => {
+    expect(sanitizeMachineText(`${controls(4094)}ok`)).toBe('ok');
+    expect(sanitizeMachineText(`${controls(4095)}ok`)).toBe('o');
+    expect(sanitizeMachineText(`${controls(4096)}ok`)).toBe('');
+    expect(sanitizeMachineText(`${controls(4090)}abcdefgh`)).toBe('abcdef');
+    expect(sanitizeMachineText(`${controls(4095)}\u{1F600}`)).toBe('');
+  });
+
+  it('T-NFR-SC-03 a name inside the first 4,096 units is unchanged by the limit', () => {
+    expect(sanitizeMachineText('  GPU | Chrome  ')).toBe('GPU / Chrome');
+    const long = sanitizeMachineText(`${'a'.repeat(4095)}\u{1F600}`);
+    expect(long).toBe('a'.repeat(MACHINE_MAX_CODE_POINTS));
+  });
+});
+
+describe('hostile report contexts and samples (T-SDD-SC-03, T-SDD-SC-04)', () => {
+  it('T-SDD-SC-03 gives not-run machine-unnamed and never throws for four hostile contexts', () => {
+    const telemetry = fill(new FrameTelemetry(), repeat(16.5, 10));
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    class Getters {
+      get machine(): string {
+        throw new Error('getter must not run');
+      }
+      get preset(): string {
+        throw new Error('getter must not run');
+      }
+      get bots(): number {
+        throw new Error('getter must not run');
+      }
+    }
+    const contexts: unknown[] = [undefined, null, revoked.proxy, new Getters()];
+    for (const ctx of contexts) {
+      const row = telemetry.reportRow(ctx as ReportContext);
+      expect(row.status).toBe('not-run');
+      expect(row.notRunReason).toBe('machine-unnamed');
+    }
+    expect(contexts).toHaveLength(4);
+  });
+
+  it('T-SDD-SC-04 record ignores a boxed number, a string, a bigint, null, undefined, NaN and Infinity', () => {
+    const telemetry = new FrameTelemetry();
+    const bad: unknown[] = [new Number(16), '16', 16n, null, undefined, Number.NaN, Infinity];
+    for (const value of bad) telemetry.record(value as number);
+    expect(bad).toHaveLength(7);
+    expect(telemetry.summary().frames).toBe(0);
+    expect(telemetry.reportRow(CTX).ignoredSamples).toBe(7);
+  });
+});
+
+describe('hang guard and pollution (T-NFR-SC-06, T-NFR-SC-07)', () => {
+  it('T-NFR-SC-07 100,000 records and one summary finish inside 2 s (hang guard only)', { timeout: 2000 }, () => {
+    const telemetry = new FrameTelemetry();
+    for (let i = 0; i < 100_000; i += 1) telemetry.record(16 + (i % 5));
+    expect(telemetry.summary().frames).toBe(TELEMETRY_DEFAULT_CAPACITY);
+  });
+
+  it('T-NFR-SC-06 a polluted Object.prototype changes no report row', () => {
+    const telemetry = fill(new FrameTelemetry(), repeat(16.5, 5));
+    const ctx = { machine: 'GPU-A', preset: 'low', bots: 5 };
+    const cleanRow = telemetry.reportRow(ctx);
+    const polluted = Object.prototype as unknown as Record<string, unknown>;
+    const keys = ['value', 'get', 'found', 'available', 'machine', 'preset', 'bots'];
+    let setCount = 0;
+    let row: unknown;
+    try {
+      for (const key of keys) {
+        polluted[key] = 'x';
+        setCount += 1;
+      }
+      row = telemetry.reportRow({});
+      row = { during: row, own: telemetry.reportRow(ctx) };
+    } finally {
+      for (const key of keys) delete polluted[key];
+    }
+    expect(setCount).toBe(keys.length);
+    const { during, own } = row as { during: { notRunReason: string }; own: unknown };
+    expect(during.notRunReason).toBe('machine-unnamed');
+    expect(own).toEqual(cleanRow);
+    expect((own as { status: string }).status).toBe('measured');
   });
 });

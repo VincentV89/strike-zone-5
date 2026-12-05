@@ -382,3 +382,30 @@ describe('serialisation (BR-ST-10)', () => {
     expect(combinations).toBe(729);
   });
 });
+
+describe('prototype pollution (SEC-SC-03, T-NFR-SC-06)', () => {
+  it('T-NFR-SC-06 a polluted Object.prototype changes no normalise or merge result', () => {
+    const cleanNormalised = normalizeSettings({ fieldOfView: 90 });
+    const cleanMerged = mergeSettingsPatch(DEFAULT_SETTINGS, { masterVolume: 0.5 });
+    const polluted = Object.prototype as unknown as Record<string, unknown>;
+    const keys = [...SETTINGS_KEYS, 'value', 'get', 'found', 'available'];
+    let setCount = 0;
+    let normalised: Settings | undefined;
+    let merged: Settings | undefined;
+    try {
+      for (const key of keys) {
+        polluted[key] = 'polluted';
+        setCount += 1;
+      }
+      normalised = normalizeSettings({ fieldOfView: 90 });
+      merged = mergeSettingsPatch(DEFAULT_SETTINGS, { masterVolume: 0.5 });
+    } finally {
+      for (const key of keys) delete polluted[key];
+    }
+    expect(setCount, 'the keys were set during the calls').toBe(keys.length);
+    expect(normalised).toEqual(cleanNormalised);
+    expect(merged).toEqual(cleanMerged);
+    expect(normalised?.fieldOfView).toBe(90);
+    expect(merged?.masterVolume).toBe(0.5);
+  });
+});

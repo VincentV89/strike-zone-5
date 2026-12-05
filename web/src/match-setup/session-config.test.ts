@@ -9,7 +9,7 @@ import {
   isDifficulty,
   resolveSessionConfig,
 } from './session-config';
-import type { MapCatalogEntryLike } from './session-config';
+import type { MapCatalogEntryLike, ResolvedSessionConfig } from './session-config';
 
 // The catalog shape published by maps in component-methods, copied here so no unit is imported.
 // This is what T-MS-11 and T-MS-12 check at compile time (they need tsc to mean anything).
@@ -361,5 +361,73 @@ describe('catalog handling (BR-MS-05, BR-MS-13)', () => {
     const long = Array.from({ length: CATALOG_SCAN_LIMIT + 50 }, (_, n) => filler(n));
     const late = `map-${CATALOG_SCAN_LIMIT + 2}`;
     expect(resolveSessionConfig({ mapId: late }, long).rejected).toEqual(['map']);
+  });
+});
+
+describe('judged value is the returned value (AM-SDD-SC-1, T-NFR-SC-01)', () => {
+  it('T-NFR-SC-01 never returns a second read of id: a Proxy entry cannot smuggle an object', () => {
+    let idReads = 0;
+    const target = { id: 'a', availability: { available: true } };
+    const hostile = new Proxy(target, {
+      get(t, key, receiver) {
+        if (key === 'id') {
+          idReads += 1;
+          return { not: 'a string' };
+        }
+        return Reflect.get(t, key, receiver);
+      },
+    });
+    const result = resolveSessionConfig(undefined, [hostile] as readonly MapCatalogEntryLike[]);
+    expect(typeof result.config.mapId).toBe('string');
+    expect(result.config.mapId).toBe('a');
+    expect(idReads, 'the get trap for id is never hit').toBe(0);
+  });
+
+  it('T-NFR-SC-01 an accessor id and a non-string id give no available entry', () => {
+    let getterCalls = 0;
+    const accessor = {
+      get id(): string {
+        getterCalls += 1;
+        return 'x';
+      },
+      availability: { available: true },
+    };
+    const available = { available: true };
+    const badIds: unknown[] = [
+      accessor,
+      { id: 5, availability: available },
+      { id: {}, availability: available },
+    ];
+    let evaluated = 0;
+    for (const entry of badIds) {
+      const catalog = [entry] as readonly MapCatalogEntryLike[];
+      const result = resolveSessionConfig({ mapId: 'x' }, catalog);
+      expect(result.config.mapId).toBe(DEFAULT_MAP_ID);
+      expect(result.rejected).toEqual(['map']);
+      evaluated += 1;
+    }
+    expect(evaluated).toBe(3);
+    expect(getterCalls).toBe(0);
+  });
+
+  it('T-NFR-SC-06 gives the same result with a polluted Object.prototype', () => {
+    const clean = resolveSessionConfig({ botCount: 8 }, BOTH_MAPS);
+    const polluted = Object.prototype as unknown as Record<string, unknown>;
+    const keys = ['mapId', 'botCount', 'difficulty', 'value', 'get', 'found', 'available', 'id'];
+    let during: ResolvedSessionConfig<MapId> | undefined;
+    let setCount = 0;
+    try {
+      for (const key of keys) {
+        polluted[key] = key === 'botCount' ? 20 : 'hard';
+        setCount += 1;
+      }
+      during = resolveSessionConfig({ botCount: 8 }, BOTH_MAPS);
+    } finally {
+      for (const key of keys) delete polluted[key];
+    }
+    expect(setCount, 'the keys were set during the call').toBe(keys.length);
+    expect(during).toEqual(clean);
+    expect(during?.config.botCount).toBe(8);
+    expect(during?.config.difficulty).toBe('normal');
   });
 });
