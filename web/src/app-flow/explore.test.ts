@@ -650,9 +650,10 @@ describe('replay and flood (T-AF-112, T-AF-113)', () => {
   }, 2000);
 });
 
-// ---- nfr-design tests (security-design-app-flow section 10). T-AFD-5 lives in app-reducer.test.ts.
+// ---- nfr-design tests (security-design-app-flow section 10).
+// T-AFD-5 and T-AFD-7 live in app-reducer.test.ts.
 describe('reachability closure (T-AFD-1)', () => {
-  it('T-AFD-1: from initialAppState every screen is reached, nothing throws, every state is frozen and has an exit', () => {
+  it('T-AFD-1: every screen is reached, nothing throws, states are frozen, one dead end', () => {
     const start = initialAppState();
     const states = new Map<string, AppState>([[keyOf(start), start]]);
     const queue: AppState[] = [start];
@@ -696,13 +697,22 @@ describe('reachability closure (T-AFD-1)', () => {
 
 describe('host loop and release race (T-AFD-2, T-AFD-3)', () => {
   /**
-   * Host model of security-design-app-flow section 6: one writer, a FIFO queue, effects in list order.
-   * A lock request is answered by a grant or a refusal (two runs), a release by a lock-false event.
-   * Returns the number of reduce calls one outside event causes.
+   * The host model NC-AFD-2 of security-design-app-flow section 9: a FIFO queue; every lock request
+   * is answered by a grant or by a refusal (two runs); a release is answered by a lock-false only
+   * while the lock is held; BeginLoad is answered by LoadReady; StartRound by the Combat phase
+   * event. The lock is held or not at the start (two runs). Returns the reduce calls one outside
+   * event causes.
    */
-  function chain(catalog: Catalog, from: AppState, first: unknown, grant: boolean): number {
+  function chain(
+    catalog: Catalog,
+    from: AppState,
+    first: unknown,
+    grant: boolean,
+    held: boolean,
+  ): number {
     const queue: unknown[] = [first];
     let state = from;
+    let locked = held;
     let calls = 0;
     while (queue.length > 0) {
       if (calls >= 64) return 64;
@@ -712,40 +722,53 @@ describe('host loop and release race (T-AFD-2, T-AFD-3)', () => {
       state = r.state;
       for (const x of r.effects) {
         if (x.type === 'RequestPointerLock') {
-          queue.push(grant ? { type: 'PointerLockChanged', locked: true } : { type: 'LockRequestRefused' });
+          if (grant) locked = true;
+          queue.push(
+            grant ? { type: 'PointerLockChanged', locked: true } : { type: 'LockRequestRefused' },
+          );
         } else if (x.type === 'ReleasePointerLock') {
-          queue.push({ type: 'PointerLockChanged', locked: false });
+          if (locked) {
+            locked = false;
+            queue.push({ type: 'PointerLockChanged', locked: false });
+          }
+        } else if (x.type === 'BeginLoad') {
+          queue.push({ type: 'LoadReady' });
+        } else if (x.type === 'StartRound') {
+          queue.push({ type: 'EnginePhaseChanged', phase: 'Combat' });
         }
       }
     }
     return calls;
   }
 
-  // The design record measured a longest chain of 4 with its own model (NC-AFD-2); this model
-  // (grant or refuse every request, lock-false after every release) measured 2 over 50,784 chains.
-  // The bound of 8 keeps the drain cap of 64 at 8 times slack and is the contract.
-  it('T-AFD-2: a host that answers every request and release terminates, in at most 8 reduce calls', () => {
+  it('T-AFD-2: the NC-AFD-2 host model terminates, longest chain 4, none at the cap of 64', () => {
+    const histogram = new Map<number, number>();
     let chains = 0;
-    let longest = 0;
-    let multi = 0;
     for (const s of EXP2.states.values()) {
       for (const event of ALPHA) {
         for (const grant of [true, false]) {
-          const n = chain(CAT2, s, event, grant);
-          chains += 1;
-          longest = Math.max(longest, n);
-          if (n > 1) multi += 1;
-          expect(n, s.screen + ' ' + JSON.stringify(event)).toBeLessThan(64);
+          for (const held of [true, false]) {
+            const n = chain(CAT2, s, event, grant, held);
+            chains += 1;
+            histogram.set(n, (histogram.get(n) ?? 0) + 1);
+          }
         }
       }
     }
-    expect(chains).toBe(EXP2.states.size * ALPHA.length * 2);
-    expect(longest).toBeLessThanOrEqual(8);
-    expect(longest).toBeGreaterThanOrEqual(2);
-    expect(multi).toBeGreaterThan(0);
+    expect(chains).toBe(EXP2.states.size * ALPHA.length * 4);
+    // Recorded from a run of the committed reducer; the design measured the same longest chain (4)
+    // over its own, smaller exploration (35,904 chains). A new length is a reducer change.
+    expect([...histogram.keys()].sort((x, y) => x - y)).toEqual([1, 2, 4]);
+    expect(Math.max(...histogram.keys())).toBe(4);
+    expect(histogram.get(64) ?? 0).toBe(0);
+    expect(histogram.get(4)).toBeGreaterThan(0);
+    expect(histogram.get(1)).toBe(96256);
+    expect(histogram.get(2)).toBe(5184);
+    expect(histogram.get(4)).toBe(128);
+    expect(chains).toBe(101568);
   }, 30000);
 
-  it('T-AFD-3: after every ReleasePointerLock transition a lock-false event changes nothing', () => {
+  it('T-AFD-3: after every ReleasePointerLock transition a lock-false changes nothing', () => {
     let releases = 0;
     for (const e of EXP2.edges) {
       if (!e.result.effects.some((x) => x.type === 'ReleasePointerLock')) continue;
@@ -754,7 +777,8 @@ describe('host loop and release race (T-AFD-2, T-AFD-3)', () => {
         { type: 'PointerLockChanged', locked: false, cause: 'focus-lost' },
       ]) {
         const again = reduceWithCatalog(CAT2, e.result.state, lost);
-        expect(again.state, e.fromState.screen + ' ' + JSON.stringify(e.event)).toBe(e.result.state);
+        const where = e.fromState.screen + ' ' + JSON.stringify(e.event);
+        expect(again.state, where).toBe(e.result.state);
         expect(again.effects.length).toBe(0);
       }
       releases += 1;
@@ -774,15 +798,11 @@ describe('host loop and release race (T-AFD-2, T-AFD-3)', () => {
       s = reduceWithCatalog(CAT2, s, e).state;
     }
     expect(s.screen).toBe('Playing');
-    const lockFirst = reduceWithCatalog(CAT2, reduceWithCatalog(CAT2, s, { type: 'PointerLockChanged', locked: false }).state, {
-      type: 'VisibilityChanged',
-      hidden: true,
-    });
+    const lost = { type: 'PointerLockChanged', locked: false };
+    const hidden = { type: 'VisibilityChanged', hidden: true };
+    const lockFirst = reduceWithCatalog(CAT2, reduceWithCatalog(CAT2, s, lost).state, hidden);
     expect(lockFirst.state.pause?.reason).toBe('lock-released');
-    const hiddenFirst = reduceWithCatalog(CAT2, reduceWithCatalog(CAT2, s, { type: 'VisibilityChanged', hidden: true }).state, {
-      type: 'PointerLockChanged',
-      locked: false,
-    });
+    const hiddenFirst = reduceWithCatalog(CAT2, reduceWithCatalog(CAT2, s, hidden).state, lost);
     expect(hiddenFirst.state.pause?.reason).toBe('hidden');
   });
 });
@@ -819,14 +839,20 @@ describe('repeat sensitivity and effect lists (T-AFD-4, T-AFD-6)', () => {
         const stateChanged = second.state !== first.state;
         if (!stateChanged && second.effects.length === 0) continue;
         const type = typeOf(event) ?? '';
-        const locked: unknown = typeof event === 'object' && event !== null ? Reflect.get(event, 'locked') : undefined;
+        const locked: unknown =
+          typeof event === 'object' && event !== null ? Reflect.get(event, 'locked') : undefined;
         const view = s.pause === null ? '' : '/' + s.pause.view + (s.pause.resuming ? '*' : '');
-        const key = s.screen + view + ' ' + type + (typeof locked === 'boolean' ? ':' + String(locked) : '');
+        const suffix = typeof locked === 'boolean' ? ':' + String(locked) : '';
+        const key = s.screen + view + ' ' + type + suffix;
         const kinds = second.effects.map((x) => x.type);
         let kind = 'unclassified';
-        if (stateChanged && type === 'EscPressed') kind = 'state-relative';
-        else if (!stateChanged && kinds.length === 1 && kinds[0] === 'ReleasePointerLock') kind = 'release';
-        else if (!stateChanged && kinds.length === 1 && kinds[0] === 'RequestPointerLock') kind = 'resume-request';
+        if (stateChanged && type === 'EscPressed') {
+          kind = 'state-relative';
+        } else if (!stateChanged && kinds.length === 1 && kinds[0] === 'ReleasePointerLock') {
+          kind = 'release';
+        } else if (!stateChanged && kinds.length === 1 && kinds[0] === 'RequestPointerLock') {
+          kind = 'resume-request';
+        }
         found.set(key, kind);
       }
     }

@@ -1063,18 +1063,29 @@ describe('effect order table (T-AFD-5, security-design-app-flow section 5.2)', (
   ];
   const PAUSE: readonly unknown[] = [...PLAY, { type: 'PointerLockChanged', locked: false }];
   const ENDED: readonly unknown[] = [...PLAY, { type: 'RoundEnded', result: RES_V }];
-  const label = (e: AppEffect): string => (e.type === 'FocusElement' ? 'FocusElement:' + e.target : e.type);
+  const label = (e: AppEffect): string =>
+    e.type === 'FocusElement' ? 'FocusElement:' + e.target : e.type;
 
   // Golden rows recorded from a run of the committed reducer (never typed from the design text),
-  // then compared with section 5.2: the lists, their order and the screen reached by the last event.
+  // then compared with section 5.2: the lists, their order and the last screen.
   const ROWS: ReadonlyArray<{
     readonly name: string;
     readonly events: readonly unknown[];
     readonly screen: Screen;
     readonly effects: readonly string[];
   }> = [
-    { name: 'StartGame on MainMenu', events: START, screen: 'Loading', effects: ['RequestPointerLock', 'BeginLoad'] },
-    { name: 'LoadReady on Loading', events: [...START, { type: 'LoadReady' }], screen: 'Countdown', effects: ['StartRound'] },
+    {
+      name: 'StartGame on MainMenu',
+      events: START,
+      screen: 'Loading',
+      effects: ['RequestPointerLock', 'BeginLoad'],
+    },
+    {
+      name: 'LoadReady on Loading',
+      events: [...START, { type: 'LoadReady' }],
+      screen: 'Countdown',
+      effects: ['StartRound'],
+    },
     {
       name: 'Retry on ErrorMapLoad',
       events: [...START, { type: 'LoadFailed' }, { type: 'Retry' }],
@@ -1087,7 +1098,12 @@ describe('effect order table (T-AFD-5, security-design-app-flow section 5.2)', (
       screen: 'MainMenu',
       effects: ['DisposeRound', 'FocusElement:play-game'],
     },
-    { name: 'PlayAgain on Ended', events: [...ENDED, { type: 'PlayAgain' }], screen: 'Countdown', effects: ['ResetRound', 'RequestPointerLock'] },
+    {
+      name: 'PlayAgain on Ended',
+      events: [...ENDED, { type: 'PlayAgain' }],
+      screen: 'Countdown',
+      effects: ['ResetRound', 'RequestPointerLock'],
+    },
     {
       name: 'ConfirmAccepted in confirm-restart',
       events: [...PAUSE, { type: 'RestartRequested' }, { type: 'ConfirmAccepted' }],
@@ -1106,8 +1122,18 @@ describe('effect order table (T-AFD-5, security-design-app-flow section 5.2)', (
       screen: 'MainMenu',
       effects: ['DisposeRound', 'FocusElement:play-game'],
     },
-    { name: 'RuntimeFault in play', events: [...PLAY, { type: 'RuntimeFault' }], screen: 'ErrorMapLoad', effects: ['DisposeRound', 'ReleasePointerLock'] },
-    { name: 'RuntimeFault in Loading', events: [...START, { type: 'RuntimeFault' }], screen: 'ErrorMapLoad', effects: ['DisposeRound', 'ReleasePointerLock'] },
+    {
+      name: 'RuntimeFault in play',
+      events: [...PLAY, { type: 'RuntimeFault' }],
+      screen: 'ErrorMapLoad',
+      effects: ['DisposeRound', 'ReleasePointerLock'],
+    },
+    {
+      name: 'RuntimeFault in Loading',
+      events: [...START, { type: 'RuntimeFault' }],
+      screen: 'ErrorMapLoad',
+      effects: ['DisposeRound', 'ReleasePointerLock'],
+    },
   ];
 
   it('T-AFD-5: every list equals the recorded row, in order', () => {
@@ -1128,10 +1154,16 @@ describe('effect order table (T-AFD-5, security-design-app-flow section 5.2)', (
     expect(ROWS.length).toBe(10);
   });
 
-  it('T-AFD-5: the lock request precedes the load and follows the dispose (the order that matters)', () => {
+  it('T-AFD-5: on reducer output the request precedes the load and follows the dispose', () => {
     let ordered = 0;
     for (const row of ROWS) {
-      const { effects } = row;
+      let s = INIT;
+      let last: ReduceResult | null = null;
+      for (const e of row.events) {
+        last = go(s, e);
+        s = last.state;
+      }
+      const effects = (last?.effects ?? []).map(label);
       const request = effects.indexOf('RequestPointerLock');
       const begin = effects.indexOf('BeginLoad');
       const dispose = effects.indexOf('DisposeRound');
@@ -1151,5 +1183,138 @@ describe('effect order table (T-AFD-5, security-design-app-flow section 5.2)', (
       }
     }
     expect(ordered).toBe(5);
+  });
+});
+
+describe('lock effects of single transitions (T-AFD-7)', () => {
+  const label = (e: AppEffect): string =>
+    e.type === 'FocusElement' ? 'FocusElement:' + e.target : e.type;
+  const labels = (r: ReduceResult): string[] => r.effects.map(label);
+  const RELEASE = ['ReleasePointerLock'];
+  const REQUEST = ['RequestPointerLock'];
+
+  // Each row is one transition from a hand-built state. A release or a request that goes missing,
+  // or appears where none belongs, turns exactly one row red.
+  const ROWS: ReadonlyArray<{
+    readonly name: string;
+    readonly from: AppState;
+    readonly event: unknown;
+    readonly screen: Screen;
+    readonly effects: readonly string[];
+  }> = [
+    {
+      name: 'RoundEnded in Countdown is ignored',
+      from: at('Countdown'),
+      event: { type: 'RoundEnded', result: RES_V },
+      screen: 'Countdown',
+      effects: [],
+    },
+    {
+      name: 'RoundEnded from Playing',
+      from: at('Playing'),
+      event: { type: 'RoundEnded', result: RES_D },
+      screen: 'Ended',
+      effects: RELEASE,
+    },
+    {
+      name: 'RoundEnded from Paused',
+      from: at('Paused'),
+      event: { type: 'RoundEnded', result: RES_V },
+      screen: 'Ended',
+      effects: RELEASE,
+    },
+    {
+      name: 'RoundEnded from ErrorLockLost',
+      from: at('ErrorLockLost'),
+      event: { type: 'RoundEnded', result: RES_V },
+      screen: 'Ended',
+      effects: RELEASE,
+    },
+    {
+      name: 'LoadFailed on Loading',
+      from: at('Loading'),
+      event: { type: 'LoadFailed' },
+      screen: 'ErrorMapLoad',
+      effects: RELEASE,
+    },
+    {
+      name: 'hidden tab in Countdown',
+      from: at('Countdown'),
+      event: { type: 'VisibilityChanged', hidden: true },
+      screen: 'Paused',
+      effects: RELEASE,
+    },
+    {
+      name: 'hidden tab in Playing',
+      from: at('Playing'),
+      event: { type: 'VisibilityChanged', hidden: true },
+      screen: 'Paused',
+      effects: RELEASE,
+    },
+    {
+      name: 'ResumeClicked in the pause menu',
+      from: at('Paused'),
+      event: { type: 'ResumeClicked' },
+      screen: 'Paused',
+      effects: REQUEST,
+    },
+    {
+      name: 'EscPressed in the pause menu',
+      from: at('Paused'),
+      event: { type: 'EscPressed' },
+      screen: 'Paused',
+      effects: REQUEST,
+    },
+    {
+      name: 'ResumeClicked on ErrorLockLost',
+      from: at('ErrorLockLost'),
+      event: { type: 'ResumeClicked' },
+      screen: 'ErrorLockLost',
+      effects: REQUEST,
+    },
+    {
+      name: 'lock lost in Playing (no release, the browser already released)',
+      from: at('Playing'),
+      event: { type: 'PointerLockChanged', locked: false },
+      screen: 'Paused',
+      effects: [],
+    },
+    {
+      name: 'lock lost in Countdown',
+      from: at('Countdown'),
+      event: { type: 'PointerLockChanged', locked: false },
+      screen: 'Paused',
+      effects: [],
+    },
+    {
+      name: 'a lock granted on the main menu is released',
+      from: at('MainMenu'),
+      event: { type: 'PointerLockChanged', locked: true },
+      screen: 'MainMenu',
+      effects: RELEASE,
+    },
+  ];
+
+  it('T-AFD-7: every row gives the recorded screen and the exact effect list', () => {
+    let rows = 0;
+    for (const row of ROWS) {
+      const r = go(row.from, row.event);
+      expect(r.state.screen, row.name).toBe(row.screen);
+      expect(labels(r), row.name).toEqual(row.effects);
+      rows += 1;
+    }
+    expect(rows).toBe(13);
+    expect(ROWS.length).toBe(13);
+  });
+
+  it('T-AFD-7: ResumeClicked starts a resume; a hidden pause keeps its reason', () => {
+    const resumed = go(at('Paused'), { type: 'ResumeClicked' });
+    expect(resumed.state.pause?.resuming).toBe(true);
+    expect(resumed.state.pause?.view).toBe('menu');
+    const hidden = go(at('Playing'), { type: 'VisibilityChanged', hidden: true });
+    expect(hidden.state.pause?.reason).toBe('hidden');
+    expect(hidden.state.returnTo).toBe('Playing');
+    const countdownHidden = go(at('Countdown'), { type: 'VisibilityChanged', hidden: true });
+    expect(countdownHidden.state.returnTo).toBe('Countdown');
   });
 });
