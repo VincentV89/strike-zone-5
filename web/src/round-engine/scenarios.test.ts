@@ -12,6 +12,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { BotCount, Difficulty } from '../match-setup/index';
+import { getMap } from '../maps/index';
 import type { MapDefinition, MaterialId, SolidDef, SolidTag, SpawnPoint } from '../maps/index';
 import type { NavNode } from '../navigation/index';
 import { PLAYER_CONFIG } from '../player/index';
@@ -706,4 +707,59 @@ describe('every phase move of the table is exercised by the scenarios (SDD-RE-14
       'Combat>ended>Ended',
     ]);
   });
+});
+
+describe('T-RDD-4 the public stream of whole rounds on the real map (F-RDD-7, BR-RE-35, BR-RE-36)', () => {
+  it('four rounds of 20 Hard bots on Low: unique hit pairs, increasing shot ids, bots shoot and hit, diagnostics 0', () => {
+    let shots = 0;
+    let hits = 0;
+    let rounds = 0;
+    for (const seed of [3, 4, 5, 6]) {
+      const e = RoundEngine.create({
+        config: { mapId: 'desert-compound', botCount: 20, difficulty: 'hard' },
+        map: getMap('desert-compound'),
+        settings: { ...DEFAULT_SETTINGS, roundDurationSec: 60 },
+        profile: getQualityProfile('low'),
+        seed,
+        session: { won: 0, lost: 0 },
+      });
+      const seen = new Set<string>();
+      let lastShotId = -1;
+      let botShots = 0;
+      let botHits = 0;
+      let steps = 0;
+      while (e.result() === null && steps < 20_000) {
+        e.step(LOCKED);
+        steps += 1;
+        for (const ev of e.events().drain()) {
+          if (ev.type === 'ShotFired') {
+            shots += 1;
+            // One counter per round, shared by the player and the bots, strictly increasing.
+            expect(ev.shotId).toBeGreaterThan(lastShotId);
+            lastShotId = ev.shotId;
+            if (ev.shooterId !== 'player') botShots += 1;
+          } else if (ev.type === 'ShotHit') {
+            hits += 1;
+            const key = String(ev.shotId) + ':' + ev.targetId;
+            expect(seen.has(key)).toBe(false);
+            seen.add(key);
+            if (ev.targetId === 'player') botHits += 1;
+          }
+        }
+      }
+      expect(e.result()).not.toBeNull();
+      // Positive controls: the bots engaged, so the ledger and the pairing were exercised.
+      expect(botShots).toBeGreaterThan(0);
+      expect(botHits).toBeGreaterThan(0);
+      expect(e.diagnostics()).toEqual({
+        engineRejectedSteps: 0,
+        directorRejectedSteps: 0,
+        directorProfileFallbacks: 0,
+      });
+      rounds += 1;
+    }
+    expect(rounds).toBe(4);
+    expect(shots).toBeGreaterThanOrEqual(100);
+    expect(hits).toBeGreaterThan(0);
+  }, 120_000);
 });

@@ -12,7 +12,7 @@
 import { describe, expect, it } from 'vitest';
 import { BOT_COUNTS } from '../match-setup/index';
 import type { BotCount, Difficulty } from '../match-setup/index';
-import { buildMapRuntime } from '../maps/index';
+import { buildMapRuntime, getMap } from '../maps/index';
 import type { MapDefinition, MaterialId, SolidDef, SolidTag, SpawnPoint } from '../maps/index';
 import type { NavNode } from '../navigation/index';
 import { QUALITY_PROFILES, getQualityProfile } from '../quality-profile/index';
@@ -1230,6 +1230,333 @@ describe('fixture F1 and F2 in the engine', () => {
       intoCombat(e);
       expect(e.view().phase).toBe('Combat');
       expect(buildMapRuntime(arena(sealed)).graph).toBeDefined();
+    }
+  });
+});
+
+describe('hazards found by the NFR design (F-RDD-1 to F-RDD-6, AM-DSN-RE-1 not applied, T-RDD-1 to T-RDD-3, T-RDD-6, T-RDD-7)', () => {
+  const FAULT = 'fault';
+  type Method = (this: unknown, ...a: readonly unknown[]) => unknown;
+
+  /** Replaces one method on one live object; the replacement counts its calls and runs `before`. */
+  function wrap(
+    target: object,
+    name: string,
+    before: (call: number) => void,
+  ): { readonly calls: () => number } {
+    const original = Reflect.get(target, name) as Method;
+    let calls = 0;
+    Reflect.set(target, name, function (this: unknown, ...a: readonly unknown[]): unknown {
+      calls += 1;
+      before(calls);
+      return original.apply(target, a);
+    });
+    return { calls: () => calls };
+  }
+
+  function throwAt(target: object, name: string, which: number): { readonly calls: () => number } {
+    return wrap(target, name, (call) => {
+      if (call === which) throw new Error(FAULT);
+    });
+  }
+
+  function signature(e: RoundEngine): unknown {
+    return { view: e.view(), previous: e.previousView(), result: e.result() };
+  }
+
+  it('T-RDD-1: a reset from inside a port leaves a hybrid, pinned (AM-DSN-RE-1 is not applied)', () => {
+    const e = make(5, 3, false);
+    stepN(e, COUNTDOWN + 40, LOCKED);
+    const director = partsOf(e).director;
+    const hook = wrap(director, 'step', (call) => {
+      if (call === 1) e.reset();
+    });
+    e.step(LOCKED);
+    expect(hook.calls()).toBe(1);
+    // The step finished on the round it started with the tick and the phase of the reset: the
+    // view reads tick 1 and Countdown, although the parts of the committed view are the old ones.
+    const hybrid = e.view();
+    expect(hybrid.tick).toBe(1);
+    expect(hybrid.phase).toBe('Countdown');
+    expect(e.diagnostics().engineRejectedSteps).toBe(0);
+    // The countdown of 180 steps is skipped: the next step enters Combat at tick 2.
+    e.step(LOCKED);
+    expect(e.view().tick).toBe(2);
+    expect(e.view().phase).toBe('Combat');
+    stepN(e, 48, LOCKED);
+    // It equals neither the uninterrupted old round nor a fresh round at the same step count.
+    const control = make(5, 3, false);
+    stepN(control, COUNTDOWN + 40 + 50, LOCKED);
+    const fresh = make(5, 3, false);
+    stepN(fresh, 50, LOCKED);
+    expect(e.view()).not.toEqual(control.view());
+    expect(e.view()).not.toEqual(fresh.view());
+    // reset() recovers it: equal to a fresh create.
+    e.reset();
+    expect(e.view()).toEqual(make(5, 3, false).view());
+  });
+
+  it('T-RDD-1: a step called from inside a port is rejected and counted; the outer step finishes', () => {
+    const e = make(5, 3, false);
+    stepN(e, COUNTDOWN + 40, LOCKED);
+    const before = e.view().tick;
+    const hook = wrap(partsOf(e).director, 'step', (call) => {
+      if (call === 1) e.step(LOCKED);
+    });
+    e.step(LOCKED);
+    expect(hook.calls()).toBe(1);
+    expect(e.view().tick).toBe(before + 1);
+    expect(e.diagnostics().engineRejectedSteps).toBe(1);
+    e.step(LOCKED);
+    expect(e.view().tick).toBe(before + 2);
+    expect(e.diagnostics().engineRejectedSteps).toBe(1);
+  });
+
+  type Row = {
+    readonly name: string;
+    readonly arm: (e: RoundEngine) => () => number;
+    readonly message: string;
+  };
+
+  const stepRows: readonly Row[] = [
+    {
+      name: 'director.step',
+      arm: (e) => throwAt(partsOf(e).director, 'step', 1).calls,
+      message: FAULT,
+    },
+    {
+      name: 'director.drainShots',
+      arm: (e) => throwAt(partsOf(e).director, 'drainShots', 1).calls,
+      message: FAULT,
+    },
+    {
+      name: 'the first drain of the tick log',
+      arm: (e) => throwAt(partsOf(e).tickLog, 'drain', 1).calls,
+      message: FAULT,
+    },
+    {
+      name: 'the second drain of the tick log',
+      arm: (e) => throwAt(partsOf(e).tickLog, 'drain', 2).calls,
+      message: FAULT,
+    },
+    {
+      name: 'director.aliveCount',
+      arm: (e) => throwAt(partsOf(e).director, 'aliveCount', 1).calls,
+      message: FAULT,
+    },
+    {
+      name: 'director.views',
+      arm: (e) => throwAt(partsOf(e).director, 'views', 1).calls,
+      message: FAULT,
+    },
+    {
+      name: 'stats.onEvents',
+      arm: (e) => throwAt(partsOf(e).stats, 'onEvents', 1).calls,
+      message: FAULT,
+    },
+    {
+      name: 'a drained shot with no ShotFired',
+      arm: (e) => {
+        let calls = 0;
+        Reflect.set(partsOf(e).director, 'drainShots', () => {
+          calls += 1;
+          return [
+            {
+              shotId: 987_654,
+              weaponId: 'pistol',
+              origin: { x: 0, y: 1.6, z: 0 },
+              dir: { x: 0, y: 0, z: -1 },
+              bodyDamage: 18,
+              noiseRadius: 35,
+              spreadDeg: 0,
+            },
+          ];
+        });
+        return () => calls;
+      },
+      message: 'RoundEngine.step: bot shot has no ShotFired event',
+    },
+    {
+      name: 'a player health read after the bot shots were drained',
+      arm: (e) => {
+        const parts = partsOf(e);
+        let armed = false;
+        let throws = 0;
+        const drain = Reflect.get(parts.director, 'drainShots') as Method;
+        Reflect.set(parts.director, 'drainShots', function (this: unknown): unknown {
+          armed = true;
+          return drain.apply(parts.director);
+        });
+        Object.defineProperty(parts.player, 'health', {
+          configurable: true,
+          get(): number {
+            if (armed) {
+              throws += 1;
+              throw new Error(FAULT);
+            }
+            return 100;
+          },
+        });
+        return () => throws;
+      },
+      message: FAULT,
+    },
+  ];
+
+  it('T-RDD-2: the table has nine step sites', () => {
+    expect(stepRows).toHaveLength(9);
+  });
+
+  for (const row of stepRows) {
+    it('T-RDD-2: fault at ' + row.name + ' leaves nothing behind; reset equals a fresh create and a 500-step replay', () => {
+      const e = make(5, 3, false);
+      stepN(e, COUNTDOWN + 5, LOCKED);
+      drainAll(e);
+      const before = signature(e);
+      const view = e.view();
+      const previous = e.previousView();
+      const attempts = row.arm(e);
+      expect(() => e.step(LOCKED)).toThrow(row.message);
+      expect(attempts()).toBeGreaterThanOrEqual(1);
+      expect(signature(e)).toEqual(before);
+      expect(e.view()).toBe(view);
+      expect(e.previousView()).toBe(previous);
+      expect(e.view().session).toEqual({ won: 0, lost: 0 });
+      expect(e.events().drain()).toEqual([]);
+      stepN(e, 2, LOCKED);
+      expect(e.diagnostics().engineRejectedSteps).toBe(2);
+      expect(e.view()).toBe(view);
+      e.reset();
+      // The fresh engine is built with the same settings (the engine was created with defaults).
+      const fresh = make(5, 3, false);
+      expect(e.view()).toEqual(fresh.view());
+      expect(drainAll(e)).toEqual(drainAll(fresh));
+      expect(e.diagnostics().engineRejectedSteps).toBe(2);
+      stepN(e, 500, LOCKED);
+      stepN(fresh, 500, LOCKED);
+      // The replay evaluated Combat ticks (a round may already have ended inside the 500 steps).
+      expect(e.view().tick).toBeGreaterThan(COUNTDOWN + 1);
+      expect(e.view()).toEqual(fresh.view());
+      expect(e.result()).toEqual(fresh.result());
+      expect(drainAll(e)).toEqual(drainAll(fresh));
+    });
+  }
+
+  type ApplySite = 'applyPlayerSettings' | 'setProfile' | 'playerView';
+
+  function armApply(e: RoundEngine, site: ApplySite): () => number {
+    const parts = partsOf(e);
+    let throws = 0;
+    if (site === 'setProfile') return throwAt(parts.director, 'setProfile', 1).calls;
+    const key = site === 'applyPlayerSettings' ? 'baseFovDeg' : 'capsuleHeight';
+    const held = Reflect.get(parts.player, key);
+    Object.defineProperty(parts.player, key, {
+      configurable: true,
+      get(): unknown {
+        if (site === 'playerView') {
+          throws += 1;
+          throw new Error(FAULT);
+        }
+        return held;
+      },
+      set(): void {
+        throws += 1;
+        throw new Error(FAULT);
+      },
+    });
+    return () => throws;
+  }
+
+  for (const site of ['applyPlayerSettings', 'setProfile', 'playerView'] as const) {
+    it('T-RDD-3: applySettings fault at ' + site + ': values unchanged, inert, a later call stores, reset uses the stored values', () => {
+      for (const stored of [false, true]) {
+        const e = make(5, 1, false);
+        intoCombat(e);
+        e.step(LOCKED);
+        const view = e.view();
+        const attempts = armApply(e, site);
+        expect(() => e.applySettings({ ...DEFAULT_SETTINGS, fieldOfView: 100 }, QUALITY_PROFILES.low)).toThrow(FAULT);
+        expect(attempts()).toBeGreaterThanOrEqual(1);
+        expect(e.view()).toBe(view);
+        expect(e.view().player.fovDeg).toBe(DEFAULT_SETTINGS.fieldOfView);
+        e.step(LOCKED);
+        expect(e.diagnostics().engineRejectedSteps).toBe(1);
+        let expected: RoundEngine;
+        if (stored) {
+          // While inert a call only stores; reset then equals a create with the stored values.
+          e.applySettings({ ...DEFAULT_SETTINGS, fieldOfView: 90 }, QUALITY_PROFILES.high);
+          expected = RoundEngine.create(
+            args(5, 'normal', 1, false, {
+              settings: { ...DEFAULT_SETTINGS, fieldOfView: 90 },
+              profile: QUALITY_PROFILES.high,
+            }),
+          );
+        } else {
+          // After the faulted first call nothing was stored: the old values come back.
+          expected = RoundEngine.create(args(5, 'normal', 1, false, { profile: getQualityProfile('medium') }));
+        }
+        e.reset();
+        expect(e.view()).toEqual(expected.view());
+        expect(drainAll(e)).toEqual(drainAll(expected));
+        stepN(e, 300, LOCKED);
+        stepN(expected, 300, LOCKED);
+        expect(e.view()).toEqual(expected.view());
+        expect(e.view().player.fovDeg).toBe(stored ? 90 : DEFAULT_SETTINGS.fieldOfView);
+      }
+    });
+  }
+
+  it('T-RDD-6: an unfrozen map edited after create moves the next spawn; the shipped map is frozen', () => {
+    const map = arena(false);
+    const e = RoundEngine.create(args(1, 'normal', 1, false, { map }));
+    const x0 = e.view().player.pos.x;
+    const rt = field(e, 'rt') as { def: MapDefinition };
+    // Pinned residual (F-RDD-5): the runtime keeps the caller's object, the world copied the boxes.
+    expect(rt.def).toBe(map);
+    for (const spawn of map.playerSpawns) {
+      Reflect.set(spawn.pos, 'x', spawn.pos.x + 3);
+    }
+    e.reset();
+    expect(e.view().player.pos.x).toBeCloseTo(x0 + 3, 9);
+    // Positive control: a frozen map cannot be edited, so nothing moves.
+    const shipped = getMap('desert-compound');
+    expect(Object.isFrozen(shipped)).toBe(true);
+    expect(Object.isFrozen(shipped.playerSpawns)).toBe(true);
+    expect(Object.isFrozen(shipped.playerSpawns[0])).toBe(true);
+    const frozenSpawn = shipped.playerSpawns[0] as object;
+    expect(Reflect.set(frozenSpawn, 'pos', null)).toBe(false);
+    expect(Reflect.get(frozenSpawn, 'pos')).not.toBeNull();
+  });
+
+  it('T-RDD-7: a throw after finishRound counts the round and a throw before it counts nothing (pinned)', () => {
+    for (const mode of ['before', 'after'] as const) {
+      const e = make(1, 1, false);
+      intoCombat(e);
+      const stats = partsOf(e).stats;
+      const original = Reflect.get(stats, 'finishRound') as Method;
+      let calls = 0;
+      Reflect.set(stats, 'finishRound', function (this: unknown, ...a: readonly unknown[]): unknown {
+        calls += 1;
+        if (mode === 'before') throw new Error(FAULT);
+        const out = original.apply(stats, a);
+        if (out !== null) throw new Error(FAULT);
+        return out;
+      });
+      partsOf(e).player.applyDamage(1000, 1000);
+      expect(() => e.step(LOCKED)).toThrow(FAULT);
+      expect(calls).toBe(1);
+      // The step was not committed in either mode: the view is unchanged and still shows 0.
+      expect(e.view().session).toEqual({ won: 0, lost: 0 });
+      expect(e.result()).toBeNull();
+      expect(stats.session()).toEqual({ won: 0, lost: mode === 'after' ? 1 : 0 });
+      e.reset();
+      // After the fault the reset carries the tracker's counters: the round is counted once.
+      expect(e.view().session).toEqual({ won: 0, lost: mode === 'after' ? 1 : 0 });
+      intoCombat(e);
+      partsOf(e).player.applyDamage(1000, 1000);
+      e.step(LOCKED);
+      // The replayed round is counted a second time in 'after' mode (display-only residual).
+      expect(e.result()?.session).toEqual({ won: 0, lost: mode === 'after' ? 2 : 1 });
     }
   });
 });
