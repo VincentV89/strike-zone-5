@@ -4,7 +4,12 @@ import { describe, expect, it } from 'vitest';
 import type { BotView } from '../bot-director/index';
 import type { RoundStats } from '../match-stats/index';
 import type { PlayerView } from '../player/index';
+import { getMap } from '../maps/index';
+import { getQualityProfile } from '../quality-profile/index';
+import { DEFAULT_SETTINGS } from '../settings/index';
+import { NEUTRAL_INPUT } from '../sim-core/index';
 import { buildResult, buildView, ceilSec } from './game-view';
+import { RoundEngine } from './round-engine';
 
 const STATS: RoundStats = Object.freeze({
   kills: 0,
@@ -94,5 +99,59 @@ describe('buildResult (BR-RE-49, BR-RE-50)', () => {
       endedAtTick: 3600,
     });
     expect(Object.isFrozen(r)).toBe(true);
+  });
+});
+
+describe('T-RDD-5 the views of a real engine are frozen at every depth (F-RDD-6)', () => {
+  /** Every object or function reachable from a value that is not frozen, with its path. */
+  function walk(value: unknown, path: string, seen: Set<unknown>, found: string[]): number {
+    if (typeof value !== 'object' || value === null) return 0;
+    if (seen.has(value)) return 0;
+    seen.add(value);
+    if (!Object.isFrozen(value)) found.push(path);
+    let count = 1;
+    for (const key of Object.keys(value)) {
+      count += walk(Reflect.get(value, key), path + '.' + key, seen, found);
+    }
+    return count;
+  }
+
+  function engine(): RoundEngine {
+    return RoundEngine.create({
+      config: { mapId: 'desert-compound', botCount: 5, difficulty: 'normal' },
+      map: getMap('desert-compound'),
+      settings: { ...DEFAULT_SETTINGS, roundDurationSec: 60 },
+      profile: getQualityProfile('medium'),
+      seed: 9,
+      session: { won: 0, lost: 0 },
+    });
+  }
+
+  const LOCKED = Object.freeze({ ...NEUTRAL_INPUT, pointerLocked: true });
+
+  it('the walker finds an unfrozen object (positive control)', () => {
+    const found: string[] = [];
+    const count = walk(Object.freeze({ a: { b: 1 }, c: Object.freeze({ d: 2 }) }), 'root', new Set(), found);
+    expect(count).toBe(3);
+    expect(found).toEqual(['root.a']);
+  });
+
+  it('the view at tick 300 and the result of a finished round hold no unfrozen object', () => {
+    const e = engine();
+    for (let i = 0; i < 300; i++) e.step(LOCKED);
+    expect(e.view().tick).toBe(300);
+    const found: string[] = [];
+    const viewObjects = walk(e.view(), 'view', new Set(), found);
+    const previousObjects = walk(e.previousView(), 'previous', new Set(), found);
+    expect(viewObjects).toBeGreaterThan(20);
+    expect(previousObjects).toBeGreaterThan(20);
+    const parts = Reflect.get(e, 'parts') as { player: { applyDamage: (h: number, a: number) => void } };
+    parts.player.applyDamage(1000, 1000);
+    e.step(LOCKED);
+    const result = e.result();
+    expect(result).not.toBeNull();
+    const resultObjects = walk(result, 'result', new Set(), found);
+    expect(resultObjects).toBeGreaterThanOrEqual(3);
+    expect(found).toEqual([]);
   });
 });
