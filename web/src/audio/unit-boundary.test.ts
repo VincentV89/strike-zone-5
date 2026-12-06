@@ -79,6 +79,7 @@ const RULES = [
   'ST-AU-17',
   'ST-AU-18',
   'ST-AU-19',
+  'ST-AUDD-1',
 ] as const;
 type RuleId = (typeof RULES)[number];
 
@@ -134,7 +135,8 @@ function allowedSpecifiers(ctx: Ctx): { plain: readonly string[]; typeOnly: read
     const own = ['./audio-config', './audio-engine', './audio-types', './cue-map', './index'];
     const more = ['./recipe-book', './spatial', './voice-plan', './voice-pool', './volume'];
     const tools = ['typescript', 'vitest', 'node:fs', 'node:path', 'node:url'];
-    const assets = ctx.name === 'real-recipes.test.ts' ? ['../assets/index'] : [];
+    // real-recipes.test.ts is the one test that reads other units' values (T-AUX-1, T-AUDD-4).
+    const assets = ctx.name === 'real-recipes.test.ts' ? ['../assets/index', '../weapons/index', '../player/index'] : [];
     return {
       plain: [...own, ...more, ...tools, ...assets, sim, settings],
       typeOnly: [round, ...own, ...more],
@@ -512,6 +514,30 @@ const st16: Rule = (sf, ctx) => {
 const LIVENESS_EXEMPT: ReadonlySet<string> = new Set([
   'becomeUnavailable', 'closeOnce', 'dropListeners', 'awaitStart', 'unlockOnGesture',
 ]);
+/**
+ * True for if, for, try and block statements whose branches are all braced blocks: their inner
+ * blocks are visited on their own, so the outer statement is not a candidate. An unbraced branch
+ * keeps the statement a candidate (it has no inner block to be judged).
+ */
+function isBracedCompound(s: ts.Statement): boolean {
+  if (ts.isBlock(s) || ts.isTryStatement(s)) return true;
+  if (ts.isForStatement(s)) return ts.isBlock(s.statement);
+  if (ts.isIfStatement(s)) {
+    const elseOk = s.elseStatement === undefined || ts.isBlock(s.elseStatement) || (ts.isIfStatement(s.elseStatement) && isBracedCompound(s.elseStatement));
+    return ts.isBlock(s.thenStatement) && elseOk;
+  }
+  return false;
+}
+/**
+ * The condition of an if statement starts with `!live()`. The expression node holds no outer
+ * parentheses, so its text is compared as it is: stripping a closing parenthesis would turn the
+ * plain guard `!live()` into `!live(` and flag every bare guard (found by a model run, T-AUDD-2).
+ */
+function startsWithLiveGuard(expression: ts.Expression, sf: ts.SourceFile): boolean {
+  let inner = expression;
+  while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
+  return inner.getText(sf).startsWith('!live()');
+}
 const st17: Rule = (sf, ctx) => {
   if (ctx.name !== ENGINE) return [];
   const out: Finding[] = [];
@@ -525,8 +551,10 @@ const st17: Rule = (sf, ctx) => {
       const s = list[i];
       const next = list[i + 1];
       if (s === undefined || next === undefined || ts.isFunctionDeclaration(s)) continue;
+      // A braced compound statement is judged through its inner blocks (AM-DSN-AU-3, T-AUDD-2).
+      if (isBracedCompound(s)) continue;
       if (!s.getText(sf).includes('portCall(')) continue;
-      const guard = ts.isIfStatement(next) && next.expression.getText(sf).replace(/^\(|\)$/g, '').startsWith('!live()');
+      const guard = ts.isIfStatement(next) && startsWithLiveGuard(next.expression, sf);
       if (!guard) out.push(found('ST-AU-17', sf, ctx, s, 'portCall without a liveness check'));
     }
   });
@@ -543,7 +571,10 @@ const st18: Rule = (sf, ctx) => {
   const ok = ASYNC_OK[ctx.name] ?? [];
   walk(sf, (node) => {
     const isAsync = ts.isFunctionLike(node) && (ts.getCombinedModifierFlags(node as ts.Declaration) & ts.ModifierFlags.Async) !== 0;
-    if (isAsync && !ok.includes(enclosingFunctionName(node) || (ts.isFunctionDeclaration(node) ? node.name?.text ?? '' : ''))) {
+    // A function is named by its own name first, so a nested async function is not judged by
+    // the outer function that declares it (AM-DSN-AU-2, T-AUDD-1).
+    const own = ts.isFunctionDeclaration(node) && node.name !== undefined ? node.name.text : enclosingFunctionName(node);
+    if (isAsync && !ok.includes(own)) {
       out.push(found('ST-AU-18', sf, ctx, node, 'async function'));
     }
     if (ts.isAwaitExpression(node) && !ok.includes(enclosingFunctionName(node))) out.push(found('ST-AU-18', sf, ctx, node, 'await'));
@@ -571,6 +602,58 @@ const st19: Rule = (sf, ctx) => {
   return out;
 };
 
+// ST-AUDD-1 (AM-DSN-AU-1, F-AUDD-1): a start that settles after close must not publish a context.
+// createBrowserPort holds `let closed = false`, the close member sets it to true, and the start
+// continuation (a .then callback) tests it. No behavioural test can import the shim (the core
+// lint rule bans a test importing a .dom module), so this scan and MS-AUDD-2 carry the guard.
+const stAudd1: Rule = (sf, ctx) => {
+  if (ctx.name !== SHIM) return [];
+  const out: Finding[] = [];
+  let port: ts.FunctionDeclaration | undefined;
+  for (const s of sf.statements) {
+    if (ts.isFunctionDeclaration(s) && s.name?.text === 'createBrowserPort') port = s;
+  }
+  if (port === undefined) {
+    return [{ rule: 'ST-AUDD-1', file: ctx.name, line: 1, detail: 'createBrowserPort is missing' }];
+  }
+  let declared = 0;
+  let setInClose = 0;
+  let setElsewhere = 0;
+  let testedInThen = 0;
+  walk(port, (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'closed') {
+      const isLet = (ts.getCombinedNodeFlags(node) & ts.NodeFlags.Let) !== 0;
+      if (isLet && node.initializer?.kind === ts.SyntaxKind.FalseKeyword) declared += 1;
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left) &&
+      node.left.text === 'closed'
+    ) {
+      let inClose = false;
+      for (let p: ts.Node | undefined = node.parent; p !== undefined && p !== port; p = p.parent) {
+        if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === 'close') inClose = true;
+      }
+      if (inClose && node.right.kind === ts.SyntaxKind.TrueKeyword) setInClose += 1;
+      else setElsewhere += 1;
+    }
+    if (ts.isIfStatement(node) && ts.isIdentifier(node.expression) && node.expression.text === 'closed') {
+      for (let p: ts.Node | undefined = node.parent; p !== undefined && p !== port; p = p.parent) {
+        if (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && p.expression.name.text === 'then') {
+          testedInThen += 1;
+          break;
+        }
+      }
+    }
+  });
+  if (declared !== 1) out.push(found('ST-AUDD-1', sf, ctx, port, `closed is declared ${declared} times with let and false`));
+  if (setInClose !== 1) out.push(found('ST-AUDD-1', sf, ctx, port, `closed = true appears ${setInClose} times in close`));
+  if (setElsewhere !== 0) out.push(found('ST-AUDD-1', sf, ctx, port, `closed is assigned ${setElsewhere} other times`));
+  if (testedInThen !== 1) out.push(found('ST-AUDD-1', sf, ctx, port, `closed is tested ${testedInThen} times in a then callback`));
+  return out;
+};
+
 const RULE_FUNCTIONS: Readonly<Record<RuleId, Rule>> = {
   'ST-AU-1': st1,
   'ST-AU-2': st2,
@@ -588,6 +671,7 @@ const RULE_FUNCTIONS: Readonly<Record<RuleId, Rule>> = {
   'ST-AU-17': st17,
   'ST-AU-18': st18,
   'ST-AU-19': st19,
+  'ST-AUDD-1': stAudd1,
 };
 /** Rules that apply to test files as well as product files. */
 const TEST_RULES: ReadonlySet<RuleId> = new Set<RuleId>(['ST-AU-1', 'ST-AU-10']);
@@ -836,6 +920,40 @@ describe('every rule scans the product files, with a flagged and a passing fixtu
     expect(scan('ST-AU-17', 'function f() { return portCall(1, g, a); }', ENGINE)).toEqual([]);
   });
 
+  it('T-AUDD-2: ST-AU-17 judges a braced compound statement through its inner blocks', () => {
+    const guarded = 'function f() { if (a) { portCall(1, g, a); if (!live()) return false; } const x = 1; return x; }';
+    const unguarded = 'function f() { if (a) { portCall(1, g, a); return true; } const x = 1; return x; }';
+    expect(scan('ST-AU-17', guarded, ENGINE)).toEqual([]);
+    const flagged = scan('ST-AU-17', unguarded, ENGINE);
+    expect(flagged).toHaveLength(1);
+    expect(flagged[0]?.line).toBe(1);
+    // else-if chains, loops and try blocks are walked through their inner blocks as well
+    const chain = 'function f() { if (a) { x(); } else if (b) { portCall(1, g, a); if (!live()) return false; } return 1; }';
+    expect(scan('ST-AU-17', chain, ENGINE)).toEqual([]);
+    expect(scan('ST-AU-17', chain.replace('if (!live()) return false;', 'y();'), ENGINE)).toHaveLength(1);
+    const loop = 'function f() { for (let i = 0; i < 2; i++) { portCall(1, g, a); if (!live()) return false; } return 1; }';
+    expect(scan('ST-AU-17', loop, ENGINE)).toEqual([]);
+    expect(scan('ST-AU-17', loop.replace('if (!live()) return false;', 'y();'), ENGINE)).toHaveLength(1);
+    // the bare guard `!live()` and a parenthesised one both count; a guard on another call does not
+    expect(scan('ST-AU-17', 'function f() { portCall(1, g, a); if (!live()) return false; return 1; }', ENGINE)).toEqual([]);
+    expect(scan('ST-AU-17', 'function f() { portCall(1, g, a); if ((!live())) return false; return 1; }', ENGINE)).toEqual([]);
+    expect(scan('ST-AU-17', 'function f() { portCall(1, g, a); if (!alive()) return false; return 1; }', ENGINE)).toHaveLength(1);
+    // an unbraced branch has no inner block, so the outer statement stays a candidate
+    expect(scan('ST-AU-17', 'function f() { if (a) portCall(1, g, a); return 1; }', ENGINE)).toHaveLength(1);
+  });
+
+  it('T-AUDD-1: ST-AU-18 names a function by its own name first (nested form)', () => {
+    const nested = (name: string): string => `function outer() { async function ${name}() { await 1; } }`;
+    expect(scan('ST-AU-18', nested('settle'), ENGINE)).toEqual([]);
+    expect(scan('ST-AU-18', nested('awaitStart'), ENGINE)).toEqual([]);
+    expect(scan('ST-AU-18', nested('other'), ENGINE).length).toBeGreaterThan(0);
+    // the shim list is separate: settle is not allowed there
+    expect(scan('ST-AU-18', nested('settle'), SHIM).length).toBeGreaterThan(0);
+    expect(scan('ST-AU-18', nested('startContext'), SHIM)).toEqual([]);
+    // the real engine declares settle inside createAudioEngineCore and passes
+    expect(scanUnit('ST-AU-18').findings).toEqual([]);
+  });
+
   it('ST-AU-18 confines async code to its three places and bans promises in core', () => {
     expect(scan('ST-AU-18', 'async function awaitStart() { await 1; }', ENGINE)).toEqual([]);
     expect(scan('ST-AU-18', 'async function settle() { await 1; }', ENGINE)).toEqual([]);
@@ -844,6 +962,45 @@ describe('every rule scans the product files, with a flagged and a passing fixtu
     expect(scan('ST-AU-18', 'p.then(f);', 'cue-map.ts')).toHaveLength(1);
     expect(scan('ST-AU-18', 'p.then(f);', SHIM)).toEqual([]);
     expect(scan('ST-AU-18', 'async function startContext() { await 1; }', SHIM)).toEqual([]);
+  });
+
+  it('T-AUDD-3: ST-AUDD-1 wants the closed flag declared, set in close and tested in the start callback', () => {
+    const good = [
+      'function createBrowserPort() {',
+      '  let session = null;',
+      '  let closed = false;',
+      '  return {',
+      '    start: () => startContext(session).then((outcome) => {',
+      '      if (closed) closeContext(outcome.session);',
+      '      else session = outcome.session;',
+      '      return outcome.result;',
+      '    }),',
+      '    close: () => { closed = true; closeContext(session); session = null; },',
+      '  };',
+      '}',
+    ].join('\n');
+    expect(scan('ST-AUDD-1', good, SHIM)).toEqual([]);
+    expect(scan('ST-AUDD-1', good, 'cue-map.ts')).toEqual([]);
+    expect(scan('ST-AUDD-1', good.replace('  let closed = false;\n', ''), SHIM)).toHaveLength(1);
+    expect(scan('ST-AUDD-1', good.replace('closed = true;', 'closed = false;'), SHIM).length).toBeGreaterThan(0);
+    expect(scan('ST-AUDD-1', good.replace('if (closed)', 'if (session)'), SHIM)).toHaveLength(1);
+    expect(scan('ST-AUDD-1', good.replace('close: () => { closed = true;', 'close: () => { closed = true; closed = true;'), SHIM)).toHaveLength(1);
+    expect(scan('ST-AUDD-1', 'function other() {}', SHIM)).toHaveLength(1);
+    expect(scanUnit('ST-AUDD-1').findings).toEqual([]);
+  });
+
+  it('T-AUDD-4: ST-AU-1 lets only real-recipes.test.ts read the weapons and player barrels', () => {
+    const weapons = frag("import { WEAPON_IDS } from '", '../weapons/', "index';");
+    const player = frag("import { PLAYER_CONFIG } from '", '../player/', "index';");
+    expect(scan('ST-AU-1', weapons, 'real-recipes.test.ts', true)).toEqual([]);
+    expect(scan('ST-AU-1', player, 'real-recipes.test.ts', true)).toEqual([]);
+    expect(scan('ST-AU-1', weapons, 'spatial.test.ts', true)).toHaveLength(1);
+    expect(scan('ST-AU-1', player, 'audio-engine.test.ts', true)).toHaveLength(1);
+    expect(scan('ST-AU-1', weapons, 'cue-map.ts')).toHaveLength(1);
+    expect(scan('ST-AU-1', player, SHIM)).toHaveLength(1);
+    // deep forms stay refused for the one file that may import the barrels
+    expect(scan('ST-AU-1', frag("import { x } from '", '../weapons/', "weapon-specs';"), 'real-recipes.test.ts', true)).toHaveLength(1);
+    expect(scan('ST-AU-1', frag("import { x } from '", '../player/', "player-config';"), 'real-recipes.test.ts', true)).toHaveLength(1);
   });
 
   it('ST-AU-19 reads other units values only where they belong', () => {

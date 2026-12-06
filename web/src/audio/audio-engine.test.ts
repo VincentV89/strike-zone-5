@@ -747,3 +747,89 @@ describe('the factory is total and deterministic (T-AU-170, SEC-AU-15)', () => {
     expect(await runOnce()).toEqual(await runOnce());
   });
 });
+
+describe('no ES2022 built-in is needed (T-AUX-2, AM-NFR-AUX-2)', () => {
+  it('with Object.hasOwn deleted a player shot still plays and no event is dropped', async () => {
+    const fake = makeFake();
+    const engine = await running(fake);
+    const saved = Object.getOwnPropertyDescriptor(Object, 'hasOwn');
+    expect(saved).not.toBeUndefined();
+    let thrown: unknown = null;
+    let playsDuring = -1;
+    let hasOwnWasGone = false;
+    try {
+      Reflect.deleteProperty(Object, 'hasOwn');
+      hasOwnWasGone = (Object as { hasOwn?: unknown }).hasOwn === undefined;
+      send(engine, [shot('player')]);
+      playsDuring = count(fake, 'play');
+    } catch (error) {
+      thrown = error;
+    } finally {
+      // restore first, assert afterwards: the assertion library may call Object.hasOwn itself
+      if (saved !== undefined) Object.defineProperty(Object, 'hasOwn', saved);
+    }
+    expect(typeof Object.hasOwn).toBe('function');
+    expect(hasOwnWasGone).toBe(true);
+    expect(thrown).toBeNull();
+    expect(playsDuring).toBe(1);
+    expect(engine.status().dropped.badEvent).toBe(0);
+    expect(engine.status().voicesStarted).toBe(1);
+  });
+});
+
+describe('every mapped cue is accounted for exactly once (T-AUX-3, AM-NFR-AUX-3)', () => {
+  const total = (s: ReturnType<AudioEngine['status']>): number =>
+    s.voicesStarted + s.dropped.voiceCap + s.dropped.inaudible + s.dropped.muted + s.dropped.noRecipe + s.dropped.badListener;
+
+  it('voicesStarted plus the six drop counters equal the cues mapped over a seeded corpus', async () => {
+    const fake = makeFake();
+    const engine = await running(fake);
+    const rng = createRng(0xacc0);
+    let mapped = 0;
+    for (let batch = 0; batch < 40; batch++) {
+      const events: unknown[] = [];
+      const size = 1 + rng.nextInt(12);
+      for (let i = 0; i < size; i++) {
+        const tick = 5 + batch;
+        // Every kind below maps to exactly one cue: a known weapon, any hit, a kill of a roster
+        // bot, a footstep, and a player reload.
+        switch (rng.nextInt(5)) {
+          case 0:
+            events.push(shot(rng.nextInt(2) === 0 ? 'player' : 'bot-02', 'assault-rifle', tick, rng.nextInt(161) - 80));
+            break;
+          case 1:
+            events.push(hit(rng.nextInt(2) === 0 ? 'player' : 'bot-02', tick));
+            break;
+          case 2:
+            events.push(kill('bot-01', tick));
+            break;
+          case 3:
+            events.push(step(rng.nextInt(2) === 0 ? 'player' : 'bot-02', tick));
+            break;
+          default:
+            events.push({ type: 'WeaponEvent', tick, entityId: 'player', kind: 'reload-start' });
+        }
+        mapped += 1;
+      }
+      send(engine, events);
+    }
+    const s = engine.status();
+    expect(s.dropped.badEvent).toBe(0);
+    expect(s.portFailures).toBe(0);
+    expect(s.voicesStarted).toBeGreaterThan(0);
+    expect(s.dropped.inaudible).toBeGreaterThan(0);
+    expect(s.dropped.voiceCap).toBeGreaterThan(0);
+    expect(total(s)).toBe(mapped);
+  });
+
+  it('a muted batch is counted as muted, one for one', async () => {
+    const fake = makeFake();
+    const engine = await running(fake);
+    engine.setVolumes(0, 1);
+    send(engine, [shot('player'), hit('bot-02'), step('player')]);
+    const s = engine.status();
+    expect(s.dropped.muted).toBe(3);
+    expect(total(s)).toBe(3);
+    expect(s.voicesStarted).toBe(0);
+  });
+});

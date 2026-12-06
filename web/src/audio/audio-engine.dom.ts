@@ -39,6 +39,7 @@ export function createAudioEngine(options: AudioEngineOptions): AudioEngine {
 
 function createBrowserPort(noiseRng: RngLike): AudioPort {
   let session: Session | null = null;
+  let closed = false;
   const ramp = (node: GainNode, ctx: AudioContext, value: number, rampS: number): void => {
     const t = ctx.currentTime;
     node.gain.cancelScheduledValues(t);
@@ -49,7 +50,8 @@ function createBrowserPort(noiseRng: RngLike): AudioPort {
     arm: armGestures,
     start: () =>
       startContext(session, noiseRng).then((outcome) => {
-        session = outcome.session;
+        if (closed) closeContext(outcome.session === null ? null : outcome.session.ctx);
+        else session = outcome.session;
         return outcome.result;
       }),
     isRunning: () => session !== null && session.ctx.state === 'running',
@@ -64,6 +66,7 @@ function createBrowserPort(noiseRng: RngLike): AudioPort {
       if (session !== null) stopVoice(session, id);
     },
     close: () => {
+      closed = true;
       closeContext(session === null ? null : session.ctx);
       session = null;
     },
