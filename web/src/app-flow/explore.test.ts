@@ -1,6 +1,7 @@
 // Exploration and grid tests (business-rules-app-flow BR-AF-03 to BR-AF-05, BR-AF-66 to BR-AF-71;
 // security-requirements-app-flow T-AF-101, T-AF-102, T-AF-109 to T-AF-113, T-AF-117, T-AF-118;
-// security-design T-AF-136, T-AF-137, T-AF-142).
+// security-design T-AF-136, T-AF-137, T-AF-142; security-design-app-flow T-AFD-1 to T-AFD-4 and
+// T-AFD-6, nfr-design stage).
 //
 // One enumerator of the AppState type space and one exploration live in this file (a helper file
 // in a core directory would count as product code at 0 percent). Every table or exploration test
@@ -10,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import type { MapCatalogEntry, MapId } from '../maps/index';
 import { MAP_CATALOG } from '../maps/index';
 import { resolveSessionConfig } from '../match-setup/index';
-import { initialAppStateWith, reduceWithCatalog } from './app-reducer';
+import { initialAppState, initialAppStateWith, reduce, reduceWithCatalog } from './app-reducer';
 import {
   focusTargetFor,
   isSimulationRunning,
@@ -18,7 +19,16 @@ import {
   storageNoticeVisible,
 } from './app-selectors';
 import { EVENT_NAMES, PAUSE_REASONS, PAUSE_VIEWS, SCREENS } from './app-types';
-import type { AppEffect, AppState, Catalog, PauseState, ReduceResult, RoundResultView, Screen } from './app-types';
+import type {
+  AppEffect,
+  AppEvent,
+  AppState,
+  Catalog,
+  PauseState,
+  ReduceResult,
+  RoundResultView,
+  Screen,
+} from './app-types';
 
 // ---- fixtures
 const entry = (id: MapId, available: boolean): MapCatalogEntry =>
@@ -638,4 +648,209 @@ describe('replay and flood (T-AF-112, T-AF-113)', () => {
     }
     expect(count).toBe(13 * 50000);
   }, 2000);
+});
+
+// ---- nfr-design tests (security-design-app-flow section 10). T-AFD-5 lives in app-reducer.test.ts.
+describe('reachability closure (T-AFD-1)', () => {
+  it('T-AFD-1: from initialAppState every screen is reached, nothing throws, every state is frozen and has an exit', () => {
+    const start = initialAppState();
+    const states = new Map<string, AppState>([[keyOf(start), start]]);
+    const queue: AppState[] = [start];
+    let transitions = 0;
+    for (let head = 0; head < queue.length; head += 1) {
+      const s = queue[head];
+      if (s === undefined) continue;
+      for (const event of ALPHA) {
+        const r = reduce(s, event as AppEvent);
+        transitions += 1;
+        const key = keyOf(r.state);
+        if (!states.has(key)) {
+          states.set(key, r.state);
+          queue.push(r.state);
+        }
+      }
+    }
+    const screens = new Set<string>();
+    let exits = 0;
+    let withoutExit = 0;
+    for (const s of states.values()) {
+      screens.add(s.screen);
+      expect(Object.isFrozen(s), s.screen).toBe(true);
+      expect(Object.isFrozen(s.session), s.screen).toBe(true);
+      const hasExit = ALPHA.some((event) => reduce(s, event as AppEvent).state !== s);
+      if (hasExit) exits += 1;
+      else {
+        withoutExit += 1;
+        expect(s.screen).toBe('ErrorUnsupported');
+      }
+    }
+    expect([...screens].sort()).toEqual([...SCREENS].sort());
+    expect(screens.size).toBe(13);
+    expect(states.size).toBeGreaterThanOrEqual(300);
+    expect(transitions).toBe(states.size * ALPHA.length);
+    expect(exits + withoutExit).toBe(states.size);
+    expect(withoutExit).toBeGreaterThan(0);
+    expect(exits).toBeGreaterThan(0);
+  }, 30000);
+});
+
+describe('host loop and release race (T-AFD-2, T-AFD-3)', () => {
+  /**
+   * Host model of security-design-app-flow section 6: one writer, a FIFO queue, effects in list order.
+   * A lock request is answered by a grant or a refusal (two runs), a release by a lock-false event.
+   * Returns the number of reduce calls one outside event causes.
+   */
+  function chain(catalog: Catalog, from: AppState, first: unknown, grant: boolean): number {
+    const queue: unknown[] = [first];
+    let state = from;
+    let calls = 0;
+    while (queue.length > 0) {
+      if (calls >= 64) return 64;
+      const event = queue.shift();
+      const r = reduceWithCatalog(catalog, state, event);
+      calls += 1;
+      state = r.state;
+      for (const x of r.effects) {
+        if (x.type === 'RequestPointerLock') {
+          queue.push(grant ? { type: 'PointerLockChanged', locked: true } : { type: 'LockRequestRefused' });
+        } else if (x.type === 'ReleasePointerLock') {
+          queue.push({ type: 'PointerLockChanged', locked: false });
+        }
+      }
+    }
+    return calls;
+  }
+
+  // The design record measured a longest chain of 4 with its own model (NC-AFD-2); this model
+  // (grant or refuse every request, lock-false after every release) measured 2 over 50,784 chains.
+  // The bound of 8 keeps the drain cap of 64 at 8 times slack and is the contract.
+  it('T-AFD-2: a host that answers every request and release terminates, in at most 8 reduce calls', () => {
+    let chains = 0;
+    let longest = 0;
+    let multi = 0;
+    for (const s of EXP2.states.values()) {
+      for (const event of ALPHA) {
+        for (const grant of [true, false]) {
+          const n = chain(CAT2, s, event, grant);
+          chains += 1;
+          longest = Math.max(longest, n);
+          if (n > 1) multi += 1;
+          expect(n, s.screen + ' ' + JSON.stringify(event)).toBeLessThan(64);
+        }
+      }
+    }
+    expect(chains).toBe(EXP2.states.size * ALPHA.length * 2);
+    expect(longest).toBeLessThanOrEqual(8);
+    expect(longest).toBeGreaterThanOrEqual(2);
+    expect(multi).toBeGreaterThan(0);
+  }, 30000);
+
+  it('T-AFD-3: after every ReleasePointerLock transition a lock-false event changes nothing', () => {
+    let releases = 0;
+    for (const e of EXP2.edges) {
+      if (!e.result.effects.some((x) => x.type === 'ReleasePointerLock')) continue;
+      for (const lost of [
+        { type: 'PointerLockChanged', locked: false },
+        { type: 'PointerLockChanged', locked: false, cause: 'focus-lost' },
+      ]) {
+        const again = reduceWithCatalog(CAT2, e.result.state, lost);
+        expect(again.state, e.fromState.screen + ' ' + JSON.stringify(e.event)).toBe(e.result.state);
+        expect(again.effects.length).toBe(0);
+      }
+      releases += 1;
+    }
+    expect(releases).toBeGreaterThan(0);
+  });
+
+  it('T-AFD-3: the first pause reason wins whichever of the two pause events arrives first', () => {
+    let s = initialAppStateWith(CAT2);
+    for (const e of [
+      { type: 'PlatformReported', supported: true, missing: [], storage: 'ok' },
+      { type: 'StartGame' },
+      { type: 'LoadReady' },
+      { type: 'PointerLockChanged', locked: true },
+      { type: 'EnginePhaseChanged', phase: 'Combat' },
+    ]) {
+      s = reduceWithCatalog(CAT2, s, e).state;
+    }
+    expect(s.screen).toBe('Playing');
+    const lockFirst = reduceWithCatalog(CAT2, reduceWithCatalog(CAT2, s, { type: 'PointerLockChanged', locked: false }).state, {
+      type: 'VisibilityChanged',
+      hidden: true,
+    });
+    expect(lockFirst.state.pause?.reason).toBe('lock-released');
+    const hiddenFirst = reduceWithCatalog(CAT2, reduceWithCatalog(CAT2, s, { type: 'VisibilityChanged', hidden: true }).state, {
+      type: 'PointerLockChanged',
+      locked: false,
+    });
+    expect(hiddenFirst.state.pause?.reason).toBe('hidden');
+  });
+});
+
+describe('repeat sensitivity and effect lists (T-AFD-4, T-AFD-6)', () => {
+  // Pinned from a run (exploration of the real catalog, 46 events). A new row is a reducer change.
+  // 'release' rows converge: the host releases again and the next lock-false changes nothing.
+  // 'resume-request' repeats a gesture request. 'state-relative' rows are intended (F-AFD-1).
+  const EXPECTED: Readonly<Record<string, string>> = Object.freeze({
+    'About PointerLockChanged:true': 'release',
+    'Controls PointerLockChanged:true': 'release',
+    'Ended PointerLockChanged:true': 'release',
+    'ErrorLockLost ResumeClicked': 'resume-request',
+    'ErrorMapLoad PointerLockChanged:true': 'release',
+    'MainMenu PointerLockChanged:true': 'release',
+    'Paused/confirm-menu EscPressed': 'state-relative',
+    'Paused/confirm-menu PointerLockChanged:true': 'release',
+    'Paused/confirm-restart EscPressed': 'state-relative',
+    'Paused/confirm-restart PointerLockChanged:true': 'release',
+    'Paused/menu PointerLockChanged:true': 'release',
+    'Paused/settings EscPressed': 'state-relative',
+    'Paused/settings PointerLockChanged:true': 'release',
+    'Settings PointerLockChanged:true': 'release',
+  });
+
+  it('T-AFD-4: applying one event twice changes the outcome in exactly the 14 pinned cases', () => {
+    const found = new Map<string, string>();
+    let pairs = 0;
+    for (const s of EXP1.states.values()) {
+      for (const event of ALPHA) {
+        const first = reduceWithCatalog(CAT1, s, event);
+        const second = reduceWithCatalog(CAT1, first.state, event);
+        pairs += 1;
+        const stateChanged = second.state !== first.state;
+        if (!stateChanged && second.effects.length === 0) continue;
+        const type = typeOf(event) ?? '';
+        const locked: unknown = typeof event === 'object' && event !== null ? Reflect.get(event, 'locked') : undefined;
+        const view = s.pause === null ? '' : '/' + s.pause.view + (s.pause.resuming ? '*' : '');
+        const key = s.screen + view + ' ' + type + (typeof locked === 'boolean' ? ':' + String(locked) : '');
+        const kinds = second.effects.map((x) => x.type);
+        let kind = 'unclassified';
+        if (stateChanged && type === 'EscPressed') kind = 'state-relative';
+        else if (!stateChanged && kinds.length === 1 && kinds[0] === 'ReleasePointerLock') kind = 'release';
+        else if (!stateChanged && kinds.length === 1 && kinds[0] === 'RequestPointerLock') kind = 'resume-request';
+        found.set(key, kind);
+      }
+    }
+    expect(pairs).toBe(EXP1.states.size * ALPHA.length);
+    expect(Object.fromEntries([...found].sort())).toEqual(EXPECTED);
+    expect(found.size).toBe(14);
+    let relative = 0;
+    for (const kind of found.values()) if (kind === 'state-relative') relative += 1;
+    expect(relative).toBe(3);
+  });
+
+  it('T-AFD-6: every effect list has at most 3 effects and is frozen, with frozen effects', () => {
+    let longest = 0;
+    let lists = 0;
+    for (const exp of [EXP2, EXP1]) {
+      for (const e of exp.edges) {
+        lists += 1;
+        expect(Object.isFrozen(e.result.effects)).toBe(true);
+        expect(e.result.effects.length).toBeLessThanOrEqual(3);
+        longest = Math.max(longest, e.result.effects.length);
+        for (const x of e.result.effects) expect(Object.isFrozen(x)).toBe(true);
+      }
+    }
+    expect(lists).toBe(EXP2.edges.length + EXP1.edges.length);
+    expect(longest).toBe(3);
+  });
 });

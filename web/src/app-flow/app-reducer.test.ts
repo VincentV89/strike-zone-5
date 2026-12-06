@@ -1051,3 +1051,105 @@ describe('inputs, isolation and hostile catalogs (T-AF-106, T-AF-114, T-AF-116, 
     expect(id).toBe('desert-compound');
   });
 });
+
+describe('effect order table (T-AFD-5, security-design-app-flow section 5.2)', () => {
+  const READY = { type: 'PlatformReported', supported: true, missing: [], storage: 'ok' };
+  const START: readonly unknown[] = [READY, { type: 'StartGame' }];
+  const PLAY: readonly unknown[] = [
+    ...START,
+    { type: 'LoadReady' },
+    { type: 'PointerLockChanged', locked: true },
+    { type: 'EnginePhaseChanged', phase: 'Combat' },
+  ];
+  const PAUSE: readonly unknown[] = [...PLAY, { type: 'PointerLockChanged', locked: false }];
+  const ENDED: readonly unknown[] = [...PLAY, { type: 'RoundEnded', result: RES_V }];
+  const label = (e: AppEffect): string => (e.type === 'FocusElement' ? 'FocusElement:' + e.target : e.type);
+
+  // Golden rows recorded from a run of the committed reducer (never typed from the design text),
+  // then compared with section 5.2: the lists, their order and the screen reached by the last event.
+  const ROWS: ReadonlyArray<{
+    readonly name: string;
+    readonly events: readonly unknown[];
+    readonly screen: Screen;
+    readonly effects: readonly string[];
+  }> = [
+    { name: 'StartGame on MainMenu', events: START, screen: 'Loading', effects: ['RequestPointerLock', 'BeginLoad'] },
+    { name: 'LoadReady on Loading', events: [...START, { type: 'LoadReady' }], screen: 'Countdown', effects: ['StartRound'] },
+    {
+      name: 'Retry on ErrorMapLoad',
+      events: [...START, { type: 'LoadFailed' }, { type: 'Retry' }],
+      screen: 'Loading',
+      effects: ['DisposeRound', 'RequestPointerLock', 'BeginLoad'],
+    },
+    {
+      name: 'ToMainMenu from ErrorMapLoad',
+      events: [...START, { type: 'LoadFailed' }, { type: 'ToMainMenu' }],
+      screen: 'MainMenu',
+      effects: ['DisposeRound', 'FocusElement:play-game'],
+    },
+    { name: 'PlayAgain on Ended', events: [...ENDED, { type: 'PlayAgain' }], screen: 'Countdown', effects: ['ResetRound', 'RequestPointerLock'] },
+    {
+      name: 'ConfirmAccepted in confirm-restart',
+      events: [...PAUSE, { type: 'RestartRequested' }, { type: 'ConfirmAccepted' }],
+      screen: 'Countdown',
+      effects: ['ResetRound', 'RequestPointerLock'],
+    },
+    {
+      name: 'ToMainMenu from Ended',
+      events: [...ENDED, { type: 'ToMainMenu' }],
+      screen: 'MainMenu',
+      effects: ['DisposeRound', 'FocusElement:play-game'],
+    },
+    {
+      name: 'ConfirmAccepted in confirm-menu',
+      events: [...PAUSE, { type: 'ToMainMenu' }, { type: 'ConfirmAccepted' }],
+      screen: 'MainMenu',
+      effects: ['DisposeRound', 'FocusElement:play-game'],
+    },
+    { name: 'RuntimeFault in play', events: [...PLAY, { type: 'RuntimeFault' }], screen: 'ErrorMapLoad', effects: ['DisposeRound', 'ReleasePointerLock'] },
+    { name: 'RuntimeFault in Loading', events: [...START, { type: 'RuntimeFault' }], screen: 'ErrorMapLoad', effects: ['DisposeRound', 'ReleasePointerLock'] },
+  ];
+
+  it('T-AFD-5: every list equals the recorded row, in order', () => {
+    let rows = 0;
+    for (const row of ROWS) {
+      let s = INIT;
+      let last: ReduceResult | null = null;
+      for (const e of row.events) {
+        last = go(s, e);
+        s = last.state;
+      }
+      expect(last, row.name).not.toBeNull();
+      expect(s.screen, row.name).toBe(row.screen);
+      expect((last?.effects ?? []).map(label), row.name).toEqual(row.effects);
+      rows += 1;
+    }
+    expect(rows).toBe(10);
+    expect(ROWS.length).toBe(10);
+  });
+
+  it('T-AFD-5: the lock request precedes the load and follows the dispose (the order that matters)', () => {
+    let ordered = 0;
+    for (const row of ROWS) {
+      const { effects } = row;
+      const request = effects.indexOf('RequestPointerLock');
+      const begin = effects.indexOf('BeginLoad');
+      const dispose = effects.indexOf('DisposeRound');
+      if (begin >= 0) {
+        expect(request, row.name).toBeGreaterThanOrEqual(0);
+        expect(request, row.name).toBeLessThan(begin);
+        ordered += 1;
+      }
+      if (dispose >= 0 && request >= 0) {
+        expect(dispose, row.name).toBeLessThan(request);
+        ordered += 1;
+      }
+      if (effects.includes('ReleasePointerLock')) {
+        expect(dispose, row.name).toBeGreaterThanOrEqual(0);
+        expect(dispose, row.name).toBeLessThan(effects.indexOf('ReleasePointerLock'));
+        ordered += 1;
+      }
+    }
+    expect(ordered).toBe(5);
+  });
+});
