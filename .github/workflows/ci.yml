@@ -1,0 +1,146 @@
+name: CI
+
+# Trunk-based: every pull request into main and every push to main is a release candidate.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    name: Format, typecheck, lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm run lint -- --max-warnings 0
+
+  test:
+    name: Unit, integration and CDK tests (coverage >= 80%)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      # Coverage thresholds live in vitest.config.ts; Vitest exits non-zero when they are missed.
+      - run: npm run test:coverage -- --coverage.reporter=text --coverage.reporter=json-summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-${{ github.sha }}
+          path: coverage/
+          retention-days: 14
+
+  perf:
+    name: Headless simulation benchmark (p99 <= 4 ms)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      # Exits 1 when any scenario's p99 GameSimulation.step() exceeds the budget.
+      - run: npm run bench -- --seconds 30 --budget-ms 4
+
+  security:
+    name: Secrets and dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: ./.github/actions/setup
+      # Shipped (runtime) dependencies: block on High or Critical.
+      - run: npm audit --omit=dev --audit-level=high
+      # Build and test tooling never reaches the browser: block on Critical only.
+      - run: npm audit --audit-level=critical
+
+  build:
+    name: Build site artifact
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: strikezone-web-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  synth:
+    name: CDK synth and IaC scan
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      # No AWS credentials: synth is environment-agnostic (account unset) and bundles the site locally.
+      - run: npm run synth
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cdk-out-${{ github.sha }}
+          path: cdk.out/
+          if-no-files-found: error
+          retention-days: 30
+      # Advisory for this PoC: findings are reported in the job log but do not block the merge.
+      - name: Checkov (CloudFormation)
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: cdk.out
+          framework: cloudformation
+          soft_fail: true
+          quiet: true
+
+  e2e:
+    name: Browser E2E (Chromium + Firefox smoke)
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - run: npx playwright install --with-deps chromium firefox
+      # playwright.config.ts builds the site and starts `vite preview` when BASE_URL is unset.
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-report-${{ github.sha }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+
+  # Single required status check for branch protection on main.
+  ci-gate:
+    name: CI gate
+    if: always()
+    needs: [quality, test, perf, security, build, synth, e2e]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to succeed
+        run: |
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "true" ]; then
+            echo "One or more CI jobs did not succeed: ${{ toJSON(needs.*.result) }}"
+            exit 1
+          fi

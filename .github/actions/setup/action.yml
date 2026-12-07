@@ -1,0 +1,27 @@
+name: Setup StrikeZone toolchain
+description: Install Node 20 and project dependencies with an npm download cache.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 20
+
+    # setup-node's built-in npm cache needs a lockfile; cache ~/.npm directly so the first runs
+    # (before package-lock.json is committed) still get cached downloads.
+    - uses: actions/cache@v4
+      with:
+        path: ~/.npm
+        key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json') }}
+        restore-keys: npm-${{ runner.os }}-
+
+    - name: Install dependencies
+      shell: bash
+      run: |
+        if [ -f package-lock.json ]; then
+          npm ci --no-audit --no-fund
+        else
+          echo "::warning::package-lock.json is missing; using npm install. Commit the lockfile for reproducible builds."
+          npm install --no-audit --no-fund
+        fi

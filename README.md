@@ -105,6 +105,23 @@ npm run test:e2e     # Playwright browser suite (builds + previews automatically
 
 Append `?test=1` to the URL to enable the automation API (`window.__strikezone.actions`). Use it to aim at bots, teleport, freeze the AI or set the timer. `window.__strikezone.getState()` works in every mode and returns the live state of the player, the bots (including each bot's FSM state) and the round.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` (GitHub Actions) runs on every pull request into `main`, every push to `main` and on manual dispatch. Jobs:
+
+| Job | Gate (blocks merge) |
+| --- | --- |
+| `quality` | `prettier --check`, `tsc` (game + infra), ESLint with zero warnings |
+| `test` | Vitest unit, integration and CDK tests; line coverage at least 80% (`vitest.config.ts` thresholds) |
+| `perf` | headless benchmark: p99 `GameSimulation.step()` at most 4 ms in every scenario |
+| `security` | gitleaks secret scan; `npm audit` with no High/Critical in runtime deps and no Critical in dev deps |
+| `build` | `npm run build`; uploads `strikezone-web-<sha>` (`dist/`) |
+| `synth` | `cdk synth --all`; uploads `cdk-out-<sha>`; Checkov IaC scan (advisory only) |
+| `e2e` | Playwright in Chromium plus the Firefox `@smoke` run against `vite preview`; uploads the report |
+| `ci-gate` | fails unless every job above succeeded. Make this the single required status check on `main` |
+
+CI needs no AWS credentials. Deployment is handled separately.
+
 ## Deploy to AWS
 
 Prerequisites: AWS credentials for the target account (for example via `aws configure` or SSO), and permission to create CloudFormation, S3, CloudFront, IAM and Lambda resources. Default region: `us-east-1` (override with `CDK_DEFAULT_REGION`).

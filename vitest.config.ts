@@ -9,6 +9,8 @@ export default defineConfig({
       provider: 'v8',
       include: ['src/**/*.ts'],
       exclude: ['src/main.ts', 'src/render/renderer.ts', 'src/audio/**', 'src/ui/**', 'src/game/gameApp.ts'],
+      // CI quality gate: the run fails when line coverage drops below the org floor.
+      thresholds: { lines: 80 },
     },
   },
 });
