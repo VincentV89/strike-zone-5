@@ -144,8 +144,9 @@ This removes every StrikeZone resource. The bucket is emptied automatically, and
 | Suite | Location | What it covers |
 |---|---|---|
 | Unit | `tests/unit` | math, settings validation, AABB/raycast/DDA vs brute force, character motor (walls, gravity, jump, step-up, ceilings), player controller, damage and armor, hitscan (walls block, head vs body, nearest target only), weapons (fire rate, semi-auto, reload, cancel on switch, bloom), navigation (A*, flank, scheduler cap and cache), maps (21+ spawns, patrol reachability, three disjoint routes, climbable vantage point), AI brain transitions, difficulty orderings, perception (FOV, LOS, hearing), cover finder, round rules, stats, match history, textures, meshes, quality presets, models, effects |
-| Integration | `tests/integration` | headless rounds on both maps with 1, 5, 10 and 20 bots (navigation, stuck under 5 s, at most 3 searches per frame, all seven states exercised); bots can kill the player; bots never fire at a hidden player; gunfire triggers investigation; Hard reacts faster and hits more than Easy; exact spawn counts for all 8 options on both maps; countdown freeze; victory, defeat and timeout; the full app shell (menus, HUD, input, pause, end screen, Play Again) in a fake DOM and WebGL environment |
+| Integration | `tests/integration` | headless rounds on both maps with 1, 5, 10 and 20 bots (navigation, stuck under 5 s, at most 3 searches per frame, all seven states exercised); bots can kill the player; bots never fire at a hidden player; gunfire triggers investigation; Hard reacts faster and hits more than Easy; exact spawn counts for all 8 options on both maps; countdown freeze; victory, defeat and timeout; the full app shell (menus, HUD, input, pause, end screen, Play Again) in a fake DOM and WebGL environment; mutating test hooks exist only with `?test=1` |
 | CDK | `infra/test` | private bucket and auto-delete, OAC and HTTPS redirect, bucket-policy principals, CSP, BucketDeployment and log-group removal, no compute, NAT, LB or database resources |
+| Simulation benchmark | `tests/perf` | `npm run bench` (or `bun tests/perf/simulationBench.ts`): p50/p95/p99 of `GameSimulation.step()` for 1 to 20 bots on both maps; exits 1 when any scenario's p99 exceeds `--budget-ms` (default 4 ms). Not part of `npm test`, because timings depend on the host |
 | Browser E2E | `e2e/` | spec §13 checklist in real Chromium: menus and persistence, WASD, walls, jump, mouse look, fire, ammo, reload, switch, damage, headshot, victory and Play Again reset, timeout defeat, pause, 1/5/10/20-bot sessions with FPS annotations, bots damaging the player, zero console errors, plus a Firefox `@smoke` run. `e2e/deployed.spec.ts` checks the CloudFront URL when `BASE_URL` is set |
 
 ### Manual checks (cannot be automated reliably)
@@ -158,7 +159,7 @@ This removes every StrikeZone resource. The bucket is emptied automatically, and
 
 The code was generated in a sandbox whose network egress allow-list blocked the npm registry and every AWS endpoint, and which had no browser. As a result:
 
-- **Verified in the sandbox:** `bun test` (all unit and integration suites, including the fake-DOM app-shell run) and `bun build` (production bundle).
+- **Verified in the sandbox:** `bun test` (178 unit and integration tests, including the fake-DOM app-shell run and the test-hook gating check, 93.8% line coverage under `bun test --coverage`), `bun build` (production bundle) and the headless simulation benchmark (p99 step time at most 0.4 ms with 20 bots).
 - **Not yet run:** `npm install`, `tsc`, ESLint, Vitest under Node, CDK synth/deploy, Playwright, and any real-browser or WebGL rendering check. No live URL exists yet. These are the next steps: build-and-test, then deployment.
 
 ## License and assets

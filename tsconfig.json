@@ -15,5 +15,5 @@
     "resolveJsonModule": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "tests/unit", "tests/integration"]
+  "include": ["src", "tests/unit", "tests/integration", "tests/perf"]
 }

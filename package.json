@@ -18,6 +18,8 @@
     "test:coverage": "vitest run --coverage",
     "test:offline": "bun test",
     "test:e2e": "playwright test",
+    "bench": "tsx tests/perf/simulationBench.ts",
+    "bench:offline": "bun tests/perf/simulationBench.ts",
     "cdk": "cdk",
     "synth": "cdk synth --all",
     "deploy": "cdk deploy --all --require-approval never",
