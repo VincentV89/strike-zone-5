@@ -1,0 +1,8 @@
+{
+  "app": "npx tsx infra/bin/strikezone.ts",
+  "watch": { "include": ["infra/**"], "exclude": ["cdk.out", "node_modules"] },
+  "context": {
+    "@aws-cdk/aws-s3:createDefaultLoggingPolicy": true,
+    "@aws-cdk/core:target-partitions": ["aws"]
+  }
+}

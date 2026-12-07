@@ -1,0 +1,25 @@
+# Dependencies and build output
+node_modules/
+dist/
+cdk.out/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+.vite/
+
+# Sandbox / editor stubs that must never be committed
+.bash_profile
+.bashrc
+.gitconfig
+.gitmodules
+.idea/
+.idea
+.mcp.json
+.profile
+.ripgreprc
+.vscode/
+.vscode
+.zprofile
+.zshrc
+.DS_Store

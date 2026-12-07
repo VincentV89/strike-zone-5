@@ -1,0 +1,3 @@
+# Offline test runner configuration (bun test). infra/test needs aws-cdk-lib and runs under Vitest only.
+[test]
+root = "tests"
