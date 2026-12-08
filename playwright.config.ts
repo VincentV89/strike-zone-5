@@ -2,6 +2,9 @@ import { defineConfig, devices } from '@playwright/test';
 
 const baseURL = process.env.STRIKEZONE_BASE_URL ?? 'http://localhost:4173';
 const useLocalServer = !process.env.STRIKEZONE_BASE_URL;
+// On CI keep failure evidence (trace + screenshot under test-results/, uploaded by the e2e job) and
+// annotate the PR; locally stay lean. No retries anywhere: a flaky spec must fail the gate.
+const onCi = Boolean(process.env.CI);
 
 export default defineConfig({
   testDir: 'tests/e2e',
@@ -9,11 +12,13 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   fullyParallel: false,
   workers: 1,
-  reporter: [['list']],
+  retries: 0,
+  reporter: onCi ? [['list'], ['github']] : [['list']],
   use: {
     baseURL,
     viewport: { width: 1280, height: 720 },
-    trace: 'off',
+    trace: onCi ? 'retain-on-failure' : 'off',
+    screenshot: onCi ? 'only-on-failure' : 'off',
     launchOptions: {
       args: [
         '--use-angle=swiftshader',

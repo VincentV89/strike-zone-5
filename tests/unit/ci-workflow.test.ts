@@ -89,4 +89,28 @@ describe('CI workflow', () => {
     expect(deploy.steps[cdkDeploy].env?.STRIKEZONE_SKIP_BUILD).toBe('1');
     expect(deploy.steps[cdkDeploy].run).toContain('--require-approval never');
   });
+
+  it('gates on format, lint, typecheck, coverage, audits, build and browser e2e', () => {
+    const runs = (job: string) => workflow.jobs[job].steps.map((s) => s.run ?? '');
+    expect(runs('verify')).toEqual(
+      expect.arrayContaining([
+        'npm run format:check',
+        'npm run lint',
+        'npm run typecheck',
+        'npm run test:coverage',
+        'npm audit --omit=dev --audit-level=low',
+        'npm audit --audit-level=high',
+        'npm run build',
+      ]),
+    );
+    expect(runs('e2e')).toEqual(
+      expect.arrayContaining(['npx playwright install --with-deps chromium', 'npm run test:e2e']),
+    );
+    expect(workflow.jobs.e2e.needs).toBe('verify');
+    expect(workflow.jobs['cdk-synth'].needs).toBe('verify');
+    const upload = workflow.jobs.e2e.steps.find((s) =>
+      s.uses?.startsWith('actions/upload-artifact'),
+    );
+    expect(upload?.with?.path).toBe('test-results/');
+  });
 });
