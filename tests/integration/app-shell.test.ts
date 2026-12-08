@@ -88,7 +88,11 @@ beforeAll(async () => {
   app.start();
 });
 
-afterAll(() => {
+afterAll(async () => {
+  // Stop the app's endless frame loop and let its last queued frame drain, so no callback runs
+  // after the DOM emulator is torn down (it would throw "requestAnimationFrame is not defined").
+  window.requestAnimationFrame = (() => 0) as never;
+  await new Promise((r) => setTimeout(r, 20));
   vi.restoreAllMocks();
 });
 
@@ -130,7 +134,20 @@ describe('App shell (DOM emulation)', () => {
   });
 
   it('runs the loading pipeline with monotonic progress, then waits for pointer lock', async () => {
-    await api().cmd.startRound({ map: 'warehouse', bots: 5, difficulty: 'normal', duration: 120 });
+    const t0 = performance.now();
+    const loading = api().cmd.startRound({
+      map: 'warehouse',
+      bots: 5,
+      difficulty: 'normal',
+      duration: 120,
+    });
+    // The loading screen is shown synchronously and held for a minimum time, so it cannot flash
+    // past before a player (or a browser test) sees it, even when the map loads in a few frames.
+    expect(app.screen).toBe('loading');
+    expect(byTestId('loading-screen')?.classList.contains('visible')).toBe(true);
+    await loading;
+    expect(performance.now() - t0).toBeGreaterThanOrEqual(790);
+    expect(byTestId('loading-screen')?.classList.contains('visible')).toBe(false);
     const s = api().snapshot();
     expect(s.screen).toBe('ready');
     expect(s.loadingHistory[s.loadingHistory.length - 1]).toBe(100);
@@ -203,7 +220,11 @@ describe('App shell (DOM emulation)', () => {
     api().cmd.advance(61);
     await new Promise((r) => setTimeout(r, 400));
     expect(app.screen).toBe('results');
+    const samplesBefore = api().snapshot().fps.samples;
+    expect(samplesBefore).toBeGreaterThan(0);
     byTestId('results-play-again')?.click();
+    // Frame-time sampling restarts with the round, so FPS stats never mix two rounds.
+    expect(api().snapshot().fps.samples).toBe(0);
     await new Promise((r) => setTimeout(r, 20));
     const s = api().snapshot();
     expect(s.sim.phase).toBe('countdown');

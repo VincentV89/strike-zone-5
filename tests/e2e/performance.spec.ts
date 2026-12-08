@@ -8,7 +8,13 @@ import { cmd, expect, openGame, skipCountdown, snap, startRound, test } from './
  */
 const results: Record<string, unknown>[] = [];
 
-test.use({ viewport: { width: 1920, height: 1080 } });
+// On CI the trace stays on for failure evidence (DOM snapshots + failure screenshot), but without
+// its continuous screencast: on SwiftShader every screencast frame is a CPU readback + JPEG encode
+// competing with the software rasteriser, which would distort the very frame times measured here.
+test.use({
+  viewport: { width: 1920, height: 1080 },
+  trace: process.env.CI ? { mode: 'retain-on-failure', screenshots: false } : 'off',
+});
 
 test.afterAll(() => {
   mkdirSync('test-results', { recursive: true });

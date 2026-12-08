@@ -21,6 +21,15 @@ export type AppScreen = 'menu' | 'loading' | 'ready' | 'playing' | 'paused' | 'r
 
 const GAME_KEYS = new Set<string>(Object.values(KEY_BINDINGS).flat());
 const MAX_STEPS_PER_FRAME = 8;
+/**
+ * The loading screen stays up at least this long (ms). A cached map can load in a few frames;
+ * without a floor the screen flashes past faster than a player (or a test) can see it.
+ */
+const MIN_LOADING_SCREEN_MS = 800;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
@@ -177,6 +186,7 @@ export class App {
     const token = ++this.loadToken;
     this.clearResultsTimer();
     const def = getMapDefinition(config.map);
+    const shownAt = performance.now();
     this.loading.setVisible(true, def.name);
     this.setScreen('loading');
     const step = async (pct: number, label: string, work: () => void) => {
@@ -203,6 +213,7 @@ export class App {
       await step(95, 'Initialising audio', () => this.applySettings());
       this.loading.setProgress(100, 'Ready');
       await nextFrame();
+      await delay(MIN_LOADING_SCREEN_MS - (performance.now() - shownAt));
       if (token !== this.loadToken) return;
     } catch (err) {
       if (err instanceof LoadCancelled) return;
@@ -210,9 +221,15 @@ export class App {
       this.setScreen('menu');
       return;
     }
+    this.beginRoundSampling();
+    this.enterReady();
+  }
+
+  /** Counts the round and restarts frame-time sampling so FPS stats describe this round only. */
+  private beginRoundSampling(): void {
     this.roundsStarted++;
     this.lastCountdown = 0;
-    this.enterReady();
+    this.frameTimes.length = 0;
   }
 
   private enterReady(): void {
@@ -234,8 +251,7 @@ export class App {
       this.sim.startRound(config, Math.floor(Math.random() * 1e9));
       this.renderer.attach(this.sim);
       this.hud.reset();
-      this.roundsStarted++;
-      this.lastCountdown = 0;
+      this.beginRoundSampling();
       this.requestPointerLock();
       this.enterReady();
       return;

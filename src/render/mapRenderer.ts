@@ -109,6 +109,25 @@ function appendBox(buf: GeoBuffers, box: BoxDef, tileSize: number): void {
   }
 }
 
+// Ambient boost that stands in for the indoor fill point lights when they are dropped on Low.
+const SIMPLE_LIGHTING_AMBIENT_BOOST = 0.5;
+
+/** Textured surface material: PBR normally, cheaper Lambert shading on simple-lighting presets. */
+function surfaceMaterial(
+  quality: QualitySettings,
+  params: {
+    map?: THREE.Texture;
+    color?: number;
+    roughness: number;
+    metalness: number;
+    side?: THREE.Side;
+  },
+): THREE.Material {
+  const { roughness, metalness, ...common } = params;
+  if (quality.simpleLighting) return new THREE.MeshLambertMaterial(common);
+  return new THREE.MeshStandardMaterial({ ...common, roughness, metalness });
+}
+
 export interface BuiltMap {
   group: THREE.Group;
   sun: THREE.DirectionalLight;
@@ -143,7 +162,7 @@ export function buildMapScene(def: MapDefinition, quality: QualitySettings): Bui
     geo.setIndex(buf.indices);
     geo.computeBoundingSphere();
     const spec = materialSpec(material);
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = surfaceMaterial(quality, {
       map: getTexture(material, quality.textureSize),
       roughness: spec.roughness,
       metalness: spec.metalness,
@@ -168,7 +187,7 @@ export function buildMapScene(def: MapDefinition, quality: QualitySettings): Bui
   const uv = groundGeo.getAttribute('uv') as THREE.BufferAttribute;
   for (let i = 0; i < uv.count; i++)
     uv.setXY(i, (uv.getX(i) * gw) / tile, (uv.getY(i) * gd) / tile);
-  const groundMat = new THREE.MeshStandardMaterial({
+  const groundMat = surfaceMaterial(quality, {
     map: getTexture(def.groundMaterial, quality.textureSize),
     roughness: 1,
     metalness: def.lighting.indoor ? 0.05 : 0,
@@ -184,7 +203,7 @@ export function buildMapScene(def: MapDefinition, quality: QualitySettings): Bui
 
   if (!def.lighting.indoor) {
     // Distant dunes beyond the compound walls for a sense of place.
-    const duneMat = new THREE.MeshStandardMaterial({ color: 0xcfb07a, roughness: 1 });
+    const duneMat = surfaceMaterial(quality, { color: 0xcfb07a, roughness: 1, metalness: 0 });
     materials.push(duneMat);
     const duneGeo = new THREE.SphereGeometry(1, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2);
     geometries.push(duneGeo);
@@ -206,7 +225,12 @@ export function buildMapScene(def: MapDefinition, quality: QualitySettings): Bui
 
   // Lighting.
   const L = def.lighting;
-  const hemi = new THREE.HemisphereLight(L.ambientSky, L.ambientGround, L.ambientIntensity);
+  const dropFillLights = L.indoor && quality.simpleLighting;
+  const hemi = new THREE.HemisphereLight(
+    L.ambientSky,
+    L.ambientGround,
+    L.ambientIntensity + (dropFillLights ? SIMPLE_LIGHTING_AMBIENT_BOOST : 0),
+  );
   group.add(hemi);
   const sun = new THREE.DirectionalLight(L.sunColor, L.sunIntensity);
   const cx = (b.min.x + b.max.x) / 2;
@@ -229,8 +253,9 @@ export function buildMapScene(def: MapDefinition, quality: QualitySettings): Bui
   }
   group.add(sun);
   group.add(sun.target);
-  if (L.indoor) {
-    // Fill lights hanging from the roof (no shadows; cheap).
+  if (L.indoor && !dropFillLights) {
+    // Fill lights hanging from the roof (no shadows). Every lit fragment pays for all four, which
+    // a software rasteriser cannot afford, so the Low preset folds them into the ambient term.
     for (const [x, z] of [
       [-20, -12],
       [20, -12],

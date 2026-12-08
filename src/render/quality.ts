@@ -9,6 +9,11 @@ export interface QualitySettings {
   maxDecals: number;
   maxParticles: number;
   antialias: boolean;
+  /**
+   * Cheap shading for low-end / software-rendered GPUs: Lambert instead of PBR materials and no
+   * indoor fill point lights (their contribution is folded into the ambient light).
+   */
+  simpleLighting: boolean;
 }
 
 /** Graphics presets: shadows, resolution scale and effect budgets (SPEC §10). */
@@ -19,11 +24,12 @@ export function qualitySettings(preset: QualityPreset, devicePixelRatio = 1): Qu
         preset,
         shadows: false,
         shadowMapSize: 0,
-        pixelRatio: 0.75,
+        pixelRatio: 0.5,
         textureSize: 128,
         maxDecals: 24,
         maxParticles: 120,
         antialias: false,
+        simpleLighting: true,
       };
     case 'high':
       return {
@@ -35,6 +41,7 @@ export function qualitySettings(preset: QualityPreset, devicePixelRatio = 1): Qu
         maxDecals: 160,
         maxParticles: 600,
         antialias: true,
+        simpleLighting: false,
       };
     case 'medium':
     default:
@@ -47,6 +54,7 @@ export function qualitySettings(preset: QualityPreset, devicePixelRatio = 1): Qu
         maxDecals: 64,
         maxParticles: 300,
         antialias: false,
+        simpleLighting: false,
       };
   }
 }
