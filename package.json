@@ -2,7 +2,7 @@
   "name": "strikezone",
   "version": "0.1.0",
   "private": true,
-  "description": "StrikeZone \u2014 browser-based single-player 3D tactical FPS vs CPU bots",
+  "description": "StrikeZone — browser-based single-player 3D tactical FPS vs CPU bots",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -25,14 +25,10 @@
     "deploy": "cdk deploy --all --require-approval never",
     "destroy": "cdk destroy --all --force"
   },
-  "dependencies": {
-    "three": "^0.170.0"
-  },
   "devDependencies": {
     "@eslint/js": "^9.15.0",
     "@playwright/test": "^1.49.0",
     "@types/node": "^22.10.0",
-    "@types/three": "^0.170.0",
     "@vitest/coverage-v8": "^2.1.8",
     "aws-cdk": "^2.1000.0",
     "aws-cdk-lib": "^2.170.0",
