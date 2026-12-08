@@ -11,7 +11,7 @@ import {
   perspectiveMat4,
   vec3,
 } from '../core/math';
-import { MATERIAL_COUNT, type MapDefinition } from '../maps/mapTypes';
+import { MATERIAL_COUNT, type MapDefinition, type Rgb } from '../maps/mapTypes';
 import { INSTANCE_FLOATS, type InstanceBuffer } from './instanceBuffer';
 import { VERTEX_STRIDE, buildStaticMesh, buildUnitCube } from './meshBuilder';
 import { QUALITY_PRESETS, type QualityPreset, effectivePixelRatio } from './quality';
@@ -361,10 +361,10 @@ export class Renderer {
     gl.uniform1i(u.get('uShadowMode') ?? null, shadowsOn ? this.preset.shadowFilter : 0);
     gl.uniform1f(u.get('uShadowTexel') ?? null, shadowsOn ? 1 / this.preset.shadowMapSize : 0);
     gl.uniform3f(u.get('uSunDir') ?? null, this.sunDir.x, this.sunDir.y, this.sunDir.z);
-    gl.uniform3fv(u.get('uSunColor') ?? null, env.sunColor as number[]);
-    gl.uniform3fv(u.get('uAmbientSky') ?? null, env.ambientSky as number[]);
-    gl.uniform3fv(u.get('uAmbientGround') ?? null, env.ambientGround as number[]);
-    gl.uniform3fv(u.get('uFogColor') ?? null, env.fogColor as number[]);
+    gl.uniform3f(u.get('uSunColor') ?? null, ...env.sunColor);
+    gl.uniform3f(u.get('uAmbientSky') ?? null, ...env.ambientSky);
+    gl.uniform3f(u.get('uAmbientGround') ?? null, ...env.ambientGround);
+    gl.uniform3f(u.get('uFogColor') ?? null, ...env.fogColor);
     gl.uniform1f(u.get('uFogDensity') ?? null, env.fogDensity);
     const c = frame.camera.position;
     gl.uniform3f(u.get('uCameraPos') ?? null, c.x, c.y, c.z);
@@ -431,10 +431,11 @@ export class Renderer {
     const su = this.sky.uniforms;
     gl.uniformMatrix4fv(su.get('uInvViewProj') ?? null, false, this.invViewProj);
     gl.uniform3f(su.get('uCameraPos') ?? null, cam.position.x, cam.position.y, cam.position.z);
-    gl.uniform3fv(su.get('uSkyTop') ?? null, env.skyTop as number[]);
-    gl.uniform3fv(su.get('uSkyHorizon') ?? null, env.skyHorizon as number[]);
+    gl.uniform3f(su.get('uSkyTop') ?? null, ...env.skyTop);
+    gl.uniform3f(su.get('uSkyHorizon') ?? null, ...env.skyHorizon);
     gl.uniform3f(su.get('uSunDir') ?? null, this.sunDir.x, this.sunDir.y, this.sunDir.z);
-    gl.uniform3fv(su.get('uSunColor') ?? null, env.indoor ? [0, 0, 0] : (env.sunColor as number[]));
+    const skySun: Rgb = env.indoor ? [0, 0, 0] : env.sunColor;
+    gl.uniform3f(su.get('uSunColor') ?? null, ...skySun);
     gl.bindVertexArray(this.skyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.depthMask(true);

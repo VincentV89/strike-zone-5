@@ -203,8 +203,27 @@ function createFake2d(): unknown {
   );
 }
 
+/** The fake `document`: a root element plus the document-only members the app shell touches. */
+export type FakeDocument = FakeElement & {
+  body: FakeElement;
+  pointerLockElement: unknown;
+  hidden: boolean;
+  createElement(tag: string): FakeElement;
+  createTextNode(text: string): string;
+  getElementById(id: string): FakeElement | null;
+  exitPointerLock(): void;
+};
+
+const BROWSER_GLOBALS = [
+  'document',
+  'window',
+  'requestAnimationFrame',
+  'localStorage',
+  'performance',
+] as const;
+
 export interface FakeBrowser {
-  document: FakeElement & Record<string, unknown>;
+  document: FakeDocument;
   window: Record<string, unknown>;
   canvas: FakeElement;
   uiRoot: FakeElement;
@@ -216,16 +235,16 @@ export interface FakeBrowser {
 
 /** Installs fake globals; call restore() afterwards. */
 export function installFakeBrowser(search = ''): FakeBrowser {
+  // globalThis has no index signature, so read and write the browser globals reflectively.
   const saved: Record<string, unknown> = {};
-  const g = globalThis as Record<string, unknown>;
-  for (const key of ['document', 'window', 'requestAnimationFrame', 'localStorage', 'performance']) saved[key] = g[key];
+  for (const key of BROWSER_GLOBALS) saved[key] = Reflect.get(globalThis, key);
 
   const body = new FakeElement('body');
   const canvas = new FakeElement('canvas');
   const uiRoot = new FakeElement('div');
   body.append(canvas, uiRoot);
   const docListeners = new Map<string, Listener[]>();
-  const document = Object.assign(new FakeElement('document'), {
+  const document: FakeDocument = Object.assign(new FakeElement('document'), {
     body,
     pointerLockElement: null as unknown,
     hidden: false,
@@ -249,20 +268,22 @@ export function installFakeBrowser(search = ''): FakeBrowser {
     removeEventListener: () => undefined,
     AudioContext: undefined,
   };
-  g.window = window;
-  g.document = document;
-  g.localStorage = {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => void store.set(k, v),
-    removeItem: (k: string) => void store.delete(k),
-  };
-  g.performance = { now: () => now };
-  g.requestAnimationFrame = (cb: (t: number) => void) => {
-    callbacks.push(cb);
-    return callbacks.length;
-  };
+  Object.assign(globalThis, {
+    window,
+    document,
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    },
+    performance: { now: () => now },
+    requestAnimationFrame: (cb: (t: number) => void) => {
+      callbacks.push(cb);
+      return callbacks.length;
+    },
+  });
   return {
-    document: document as FakeElement & Record<string, unknown>,
+    document,
     window,
     canvas,
     uiRoot,
@@ -278,7 +299,7 @@ export function installFakeBrowser(search = ''): FakeBrowser {
       for (const l of docListeners.get(type) ?? []) l({ preventDefault: () => undefined, ...event });
     },
     restore() {
-      for (const [k, v] of Object.entries(saved)) g[k] = v;
+      for (const [k, v] of Object.entries(saved)) Reflect.set(globalThis, k, v);
     },
   };
 }
