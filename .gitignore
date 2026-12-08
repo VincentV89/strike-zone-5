@@ -3,6 +3,7 @@ node_modules
 dist/
 coverage/
 infra/cdk.out/
+infra/cdk-outputs.json
 playwright-report/
 test-results/
 *.tsbuildinfo

@@ -109,10 +109,10 @@ The Playwright suite writes measured frame rates (with the GPU renderer string) 
 `test-results/performance.json`. The 60 FPS target is only asserted on a hardware GPU; with a software
 renderer the measured value is reported as such.
 
-## Continuous integration
+## Continuous integration and deployment
 
 `.github/workflows/ci.yml` (GitHub Actions) runs on every push to `main`, every PR into `main` and on
-manual dispatch. A merge is blocked unless all three jobs pass:
+manual dispatch. A merge is blocked unless the three gate jobs pass:
 
 - **verify**: `format:check`, `lint`, `typecheck`, `test:coverage` (≥ 80 % lines), `npm audit` (no
   runtime findings, no high/critical dev findings) and `build` (incl. the bundle secret scan). It uploads
@@ -121,6 +121,25 @@ manual dispatch. A merge is blocked unless all three jobs pass:
 - **e2e**: runs the Playwright suite in Chromium on an x86-64 runner and uploads `test-results/`
   (incl. `performance.json`). The runner uses a software renderer, so the 60 FPS assertion is skipped
   there. That target still needs one headed run on a GPU machine.
+
+A fourth job, **deploy**, runs only for a push to `main` (a merged PR) or a manual run on `main`, and
+only after all three gates passed; on pull requests and other branches it shows as _skipped_. It
+assumes an AWS role through GitHub OIDC (no static keys), runs `cdk deploy --all` with the verified
+`dist/` artifact (`STRIKEZONE_SKIP_BUILD=1`, no rebuild) into the `staging` GitHub environment, then
+smoke-tests the live `SiteUrl` (HTTP 200 + `tests/e2e/deployed.spec.ts`). Deploys are serialised
+(`deploy-aws-main`, never cancelled mid-flight). A failed stack update is rolled back by
+CloudFormation; to roll back a bad release, revert the commit on `main` and the pipeline redeploys.
+
+One-time setup in the GitHub repository settings:
+
+- Variable `AWS_DEPLOY_ROLE_ARN`: an IAM role whose trust policy allows
+  `token.actions.githubusercontent.com` for this repository (`sub` =
+  `repo:<owner>/<repo>:environment:staging`) and which may assume the CDK bootstrap roles
+  (`cdk-*-deploy-role-*`, `cdk-*-file-publishing-role-*`, `cdk-*-lookup-role-*`).
+- Optional variables `AWS_REGION` (default `us-east-1`) and `STRIKEZONE_STACK_NAME` (default
+  `StrikeZoneWeb`).
+- Environment `staging`: restrict deployment branches to `main` (and add reviewers if wanted).
+- The account/region must be CDK-bootstrapped once (`npx cdk bootstrap`, see below).
 
 ## Deploy
 
