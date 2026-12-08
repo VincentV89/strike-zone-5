@@ -60,6 +60,9 @@ test.describe('CPU opponents', () => {
     await startRound(page, { bots: 8, difficulty: 'hard', map: 'desert', seed: 3 });
     await skipCountdown(page);
     await cmd(page, 'setGodMode', true);
+    // Let the squad converge before shooting back: Flank needs two or more bots engaged at once,
+    // which rarely happens if the player kills each bot as soon as it comes into view.
+    for (let i = 0; i < 15; i++) await cmd(page, 'advance', 1);
     for (let i = 0; i < 90; i++) {
       const s = await snap(page);
       const target = s.sim.bots.find((b) => b.alive && b.visibleToPlayer);

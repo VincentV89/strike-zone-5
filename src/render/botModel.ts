@@ -54,9 +54,15 @@ function part(
   return m;
 }
 
-/** Original low-poly humanoid soldier (faces -Z). Head/body proportions match the hitboxes. */
+/**
+ * Original low-poly humanoid soldier (faces -Z). Head/body proportions match the hitboxes.
+ * The model owns pose and animation only; it is not added to the scene. {@link BotInstances}
+ * draws every bot's parts with one instanced draw call per part.
+ */
 export class BotModel {
   readonly root = new THREE.Group();
+  /** Body parts in a fixed construction order (identical for every bot). */
+  readonly parts: THREE.Mesh[] = [];
   private readonly upper = new THREE.Group();
   private readonly legL = new THREE.Group();
   private readonly legR = new THREE.Group();
@@ -97,6 +103,9 @@ export class BotModel {
     this.flash.visible = false;
     this.arms.add(this.flash);
     this.root.name = 'bot-model';
+    this.root.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) this.parts.push(o as THREE.Mesh);
+    });
   }
 
   /** Triggers the muzzle flash for one shot. */

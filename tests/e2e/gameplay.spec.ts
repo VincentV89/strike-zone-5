@@ -314,7 +314,8 @@ test.describe('core gameplay (SPEC §13)', () => {
     await cmd(page, 'advance', 2.5);
     await page.waitForTimeout(200);
     expect((await snap(page)).sim.radar).toEqual([]);
-    await cmd(page, 'teleportPlayer', 25, 0, -40, 0, 0);
+    // Yaw π faces +Z, so the bot 10 m away at z = -30 is in front of the player and in view.
+    await cmd(page, 'teleportPlayer', 25, 0, -40, Math.PI, 0);
     await cmd(page, 'placeBot', 'bot-1', 25, 0, -30, 0);
     await cmd(page, 'advance', 0.3);
     await page.waitForTimeout(200);

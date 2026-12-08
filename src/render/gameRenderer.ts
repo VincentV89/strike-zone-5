@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { DEG } from '../core/math';
 import type { Simulation } from '../game/simulation';
 import type { MapDefinition } from '../maps/types';
-import type { QualityPreset } from '../settings/settings';
+import { BOT_COUNTS, type QualityPreset } from '../settings/settings';
 import { WEAPONS } from '../weapons/weaponDefs';
+import { BotInstances } from './botInstances';
 import { BotModel } from './botModel';
 import { Effects } from './effects';
 import { buildMapScene, type BuiltMap } from './mapRenderer';
@@ -43,7 +44,9 @@ export class GameRenderer {
   private built: BuiltMap | null = null;
   private mapDef: MapDefinition | null = null;
   private readonly botModels = new Map<string, BotModel>();
-  private readonly botGroup = new THREE.Group();
+  private readonly botInstances: BotInstances;
+  /** Same models as {@link botModels}, in instance-slot order. */
+  private botModelList: BotModel[] = [];
   private unsubscribers: (() => void)[] = [];
   private lastInfo = { calls: 0, triangles: 0 };
   /** Horizontal FOV from settings (deg). */
@@ -64,7 +67,11 @@ export class GameRenderer {
     this.renderer.autoClear = false;
     this.renderer.info.autoReset = false;
     this.camera.rotation.order = 'YXZ';
-    this.scene.add(this.botGroup);
+    this.botInstances = new BotInstances(
+      BOT_COUNTS[BOT_COUNTS.length - 1] as number,
+      this.quality.shadows,
+    );
+    this.scene.add(this.botInstances.group);
     this.effects = new Effects(this.quality.maxDecals, this.quality.maxParticles);
     this.scene.add(this.effects.group);
     this.gpu = GameRenderer.describeGpu(this.renderer);
@@ -104,8 +111,7 @@ export class GameRenderer {
     this.effects = new Effects(this.quality.maxDecals, this.quality.maxParticles);
     this.scene.add(this.effects.group);
     if (this.mapDef) this.loadMap(this.mapDef);
-    for (const m of this.botModels.values())
-      m.root.traverse((o) => (o.castShadow = this.quality.shadows && o.castShadow));
+    this.botInstances.setShadows(this.quality.shadows);
   }
 
   resize(): void {
@@ -140,13 +146,9 @@ export class GameRenderer {
   attach(sim: Simulation): void {
     for (const u of this.unsubscribers) u();
     this.unsubscribers = [];
-    for (const m of this.botModels.values()) this.botGroup.remove(m.root);
     this.botModels.clear();
-    for (const bot of sim.ai.bots) {
-      const model = new BotModel(this.quality.shadows);
-      this.botModels.set(bot.id, model);
-      this.botGroup.add(model.root);
-    }
+    for (const bot of sim.ai.bots) this.botModels.set(bot.id, new BotModel(this.quality.shadows));
+    this.botModelList = [...this.botModels.values()];
     this.effects.clear();
     this.viewModel.setWeapon(sim.weapons.current, 0.01);
     const ev = sim.events;
@@ -191,6 +193,7 @@ export class GameRenderer {
       if (!bot.alive) model.die(1);
       model.update(dt, bot.pos, bot.yaw, bot.pitch, Math.hypot(bot.velocity.x, bot.velocity.z));
     }
+    this.botInstances.sync(this.botModelList);
     this.effects.update(dt);
     this.viewModel.setHidden(sim.weapons.scoped || !sim.vitals.alive);
     this.viewModel.update(dt, sim.player.horizontalSpeed, sim.player.body.grounded);
