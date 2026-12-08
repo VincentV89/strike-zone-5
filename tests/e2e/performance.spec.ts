@@ -60,7 +60,7 @@ test('20 bots for 120 s stay stable (no errors, bounded frame-time tail)', async
   await cmd(page, 'setGodMode', true);
   await page.waitForTimeout(120_000);
   const s = await snap(page);
-  results.push({
+  const measured = {
     map: 'warehouse',
     bots: 20,
     quality: 'low',
@@ -69,11 +69,14 @@ test('20 bots for 120 s stay stable (no errors, bounded frame-time tail)', async
     baseline5: base.fps,
     aiAvgMs: s.sim.ai.avgMs,
     aiMaxMs: s.sim.ai.maxMs,
-  });
-  expect(s.sim.phase).toBe('combat');
-  expect(s.sim.aliveBots).toBeGreaterThan(0);
-  expect(s.sim.ai.avgMs).toBeLessThanOrEqual(2);
-  expect(s.fps.p95FrameMs).toBeLessThanOrEqual(base.fps.medianFrameMs * 2.5);
+  };
+  results.push(measured);
+  // Every assertion carries the measurements so a CI failure says which bound broke and by how much.
+  const detail = JSON.stringify(measured);
+  expect(s.sim.phase, detail).toBe('combat');
+  expect(s.sim.aliveBots, detail).toBeGreaterThan(0);
+  expect(s.sim.ai.avgMs, detail).toBeLessThanOrEqual(2);
+  expect(s.fps.p95FrameMs, detail).toBeLessThanOrEqual(base.fps.medianFrameMs * 2.5);
 });
 
 test('graphics presets: Low vs High differ in shadows, pixel ratio and effect budget', async ({

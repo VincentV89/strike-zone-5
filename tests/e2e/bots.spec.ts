@@ -25,16 +25,26 @@ test.describe('CPU opponents', () => {
               expect(Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z)).toBeGreaterThanOrEqual(2);
           }
         }
-        // Bots navigate and fight: within 20 s of combat they leave Patrol and move.
+        // Bots navigate and fight: within 20 s of combat they leave their spawn and move.
+        // Track each bot's furthest distance from spawn, sampled every second: a patrolling bot
+        // can walk out and back, so its position at the 20 s mark alone may sit near the spawn.
         await skipCountdown(page);
         await cmd(page, 'setGodMode', true);
-        await cmd(page, 'advance', 20);
-        const later = await snap(page);
-        const moved = later.sim.bots.filter((b, i) => {
-          const p0 = s.sim.bots[i]?.pos;
-          return p0 ? Math.hypot(b.pos.x - p0.x, b.pos.z - p0.z) > 3 : false;
-        });
-        expect(moved.length).toBeGreaterThanOrEqual(Math.ceil(bots / 2));
+        const furthest = new Map<string, number>();
+        for (let t = 0; t < 20; t++) {
+          await cmd(page, 'advance', 1);
+          const later = await snap(page);
+          for (const b of later.sim.bots) {
+            const p0 = s.sim.bots.find((x) => x.id === b.id)?.pos;
+            if (!p0) continue;
+            const d = Math.hypot(b.pos.x - p0.x, b.pos.z - p0.z);
+            furthest.set(b.id, Math.max(furthest.get(b.id) ?? 0, d));
+          }
+        }
+        const moved = [...furthest.values()].filter((d) => d > 3);
+        expect(moved.length, JSON.stringify(Object.fromEntries(furthest))).toBeGreaterThanOrEqual(
+          Math.ceil(bots / 2),
+        );
       });
     }
   }
