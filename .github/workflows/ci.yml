@@ -16,14 +16,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  quality:
-    name: Format, typecheck, lint
+  # Formatting is its own job so a style-only failure never hides typecheck, build or E2E signal.
+  format:
+    name: Prettier format check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
       - run: npm run format:check
+
+  quality:
+    name: Typecheck and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
       - run: npm run typecheck
       - run: npm run lint -- --max-warnings 0
 
@@ -70,14 +79,26 @@ jobs:
       # Build and test tooling never reaches the browser: block on Critical only.
       - run: npm audit --audit-level=critical
 
+  # build and synth run in parallel with quality; ci-gate still requires every job to pass.
   build:
     name: Build site artifact
-    needs: quality
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Detect committed lockfile
+        id: lockfile
+        run: |
+          if [ -f package-lock.json ]; then committed=true; else committed=false; fi
+          echo "committed=$committed" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup
+      # Until package-lock.json is committed, publish the one npm install resolved so it can be.
+      - uses: actions/upload-artifact@v4
+        if: steps.lockfile.outputs.committed == 'false'
+        with:
+          name: package-lock-${{ github.sha }}
+          path: package-lock.json
+          retention-days: 14
       - run: npm run build
       - uses: actions/upload-artifact@v4
         with:
@@ -88,7 +109,6 @@ jobs:
 
   synth:
     name: CDK synth and IaC scan
-    needs: quality
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -135,7 +155,7 @@ jobs:
   ci-gate:
     name: CI gate
     if: always()
-    needs: [quality, test, perf, security, build, synth, e2e]
+    needs: [format, quality, test, perf, security, build, synth, e2e]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to succeed
