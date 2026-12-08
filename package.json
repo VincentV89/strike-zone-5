@@ -2,11 +2,11 @@
   "name": "strikezone",
   "version": "1.0.0",
   "private": true,
-  "description": "StrikeZone — an original browser-based 3D tactical FPS against CPU bots",
+  "description": "StrikeZone \u2014 an original browser-based 3D tactical FPS against CPU bots",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "build": "tsc -p tsconfig.json --noEmit && vite build && tsx scripts/scan-secrets.ts",
     "preview": "vite preview --port 4173 --strictPort",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p infra/tsconfig.json --noEmit",
     "lint": "eslint .",
@@ -15,7 +15,8 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
-    "cdk": "cd infra && cdk"
+    "cdk": "cd infra && cdk",
+    "scan:secrets": "tsx scripts/scan-secrets.ts"
   },
   "engines": {
     "node": ">=20"

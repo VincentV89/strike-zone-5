@@ -84,7 +84,8 @@ Prerequisites: Node.js ≥ 20, npm.
 ```bash
 npm install            # dependencies
 npm run dev            # Vite dev server on http://localhost:5173
-npm run build          # type-check + production build into dist/
+npm run build          # type-check + production build into dist/ + credential-pattern scan
+npm run scan:secrets   # re-run the bundle scan (AWS key ids, secret keys, private keys)
 npm run preview        # serve dist/ on http://localhost:4173
 npm run lint           # ESLint
 npm run typecheck      # tsc for the game and the CDK app
@@ -130,7 +131,8 @@ cd infra
 STRIKEZONE_SKIP_BUILD=1 npx cdk destroy --all   # skip the rebuild; destroy needs only the synthesized app
 ```
 
-This removes every application resource (bucket and objects, distribution, OAC, headers policy, deployment
+This removes every application resource (bucket and objects — emptied by the S3 auto-delete custom
+resource, whose Lambda logs to the stack-owned log group — distribution, OAC, headers policy, deployment
 Lambda, its log group, IAM role). Nothing is retained. The shared **CDKToolkit** bootstrap stack (staging
 bucket, ECR repository, roles) is account infrastructure and is intentionally left in place.
 

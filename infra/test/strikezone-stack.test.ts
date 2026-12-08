@@ -56,11 +56,21 @@ describe('S3 bucket', () => {
           .Properties.PolicyDocument.Statement,
     );
     const allows = statements.filter((s) => s.Effect === 'Allow');
-    expect(allows).toHaveLength(1);
-    const allow = allows[0] as Record<string, unknown>;
-    expect(allow.Action).toBe('s3:GetObject');
-    expect(allow.Principal).toEqual({ Service: 'cloudfront.amazonaws.com' });
-    expect(JSON.stringify(allow.Condition)).toContain('AWS:SourceArn');
+    // Nothing is ever granted to an anonymous / public principal.
+    for (const s of allows) expect(JSON.stringify(s.Principal)).not.toContain('"*"');
+    const reads = allows.filter((s) => JSON.stringify(s.Action).includes('s3:GetObject'));
+    expect(reads).toHaveLength(1);
+    const read = reads[0] as Record<string, unknown>;
+    expect(read.Action).toBe('s3:GetObject');
+    expect(read.Principal).toEqual({ Service: 'cloudfront.amazonaws.com' });
+    expect(JSON.stringify(read.Condition)).toContain('AWS:SourceArn');
+    // The only other grant is the auto-delete provider role (stack-owned IAM role, delete rights).
+    for (const s of allows.filter((x) => x !== read)) {
+      expect(JSON.stringify(s.Principal)).toContain(
+        'CustomS3AutoDeleteObjectsCustomResourceProvider',
+      );
+      expect(JSON.stringify(s.Action)).not.toContain('s3:GetObject"');
+    }
   });
 });
 
@@ -139,6 +149,23 @@ describe('lifecycle and cost', () => {
     for (const fn of Object.values(template.findResources('AWS::Lambda::Function'))) {
       expect(JSON.stringify((fn as { Properties: unknown }).Properties)).toContain('LoggingConfig');
     }
+  });
+
+  it('empties the bucket on destroy (BucketDeployment skips stack-owned buckets)', () => {
+    template.resourceCountIs('Custom::S3AutoDeleteObjects', 1);
+    const bucketTags = JSON.stringify(
+      Object.values(template.findResources('AWS::S3::Bucket'))[0] as unknown,
+    );
+    expect(bucketTags).toContain('aws-cdk:auto-delete-objects');
+    const logGroupIds = Object.keys(template.findResources('AWS::Logs::LogGroup'));
+    const autoDeleteFn = Object.entries(template.findResources('AWS::Lambda::Function')).find(
+      ([id]) => id.startsWith('CustomS3AutoDeleteObjectsCustomResourceProviderHandler'),
+    );
+    expect(autoDeleteFn).toBeDefined();
+    const logging = JSON.stringify(
+      (autoDeleteFn![1] as { Properties: { LoggingConfig?: unknown } }).Properties.LoggingConfig,
+    );
+    expect(logGroupIds.some((id) => logging.includes(id))).toBe(true);
   });
 
   it('contains no always-on or provisioned compute (EC2, ECS, EKS, NAT, ELB, RDS)', () => {

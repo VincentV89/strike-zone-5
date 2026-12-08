@@ -43,9 +43,10 @@ export class StrikeZoneStack extends cdk.Stack {
       enforceSSL: true,
       objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
       versioned: false,
-      // Objects are removed by the BucketDeployments on delete (retainOnDelete: false), so the
-      // empty bucket can be deleted without the auto-delete custom resource.
+      // BucketDeployment tags the bucket as stack-owned and therefore skips emptying it on
+      // delete, so the auto-delete custom resource is what lets `cdk destroy --all` succeed.
       removalPolicy: cdk.RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
     });
 
     const headers = new cloudfront.ResponseHeadersPolicy(this, 'SecurityHeaders', {
@@ -104,6 +105,7 @@ export class StrikeZoneStack extends cdk.Stack {
       retention: logs.RetentionDays.ONE_WEEK,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
+    routeAutoDeleteLogs(this, deployLogs);
 
     // Hashed assets: cached for a year. index.html is excluded so it can be served fresh.
     const assets = new s3deploy.BucketDeployment(this, 'DeployAssets', {
@@ -139,4 +141,18 @@ export class StrikeZoneStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'DistributionId', { value: this.distribution.distributionId });
     new cdk.CfnOutput(this, 'BucketName', { value: this.bucket.bucketName });
   }
+}
+
+/**
+ * The S3 auto-delete provider is a low-level CfnResource Lambda without a log group option; left
+ * alone it would create `/aws/lambda/<fn>` at runtime and leave it behind after destroy. Point its
+ * logging at the stack-owned group instead (the provider role already has basic logging rights).
+ */
+function routeAutoDeleteLogs(stack: cdk.Stack, logGroup: logs.LogGroup): void {
+  const provider = stack.node.tryFindChild('Custom::S3AutoDeleteObjectsCustomResourceProvider');
+  const handler = provider?.node.tryFindChild('Handler');
+  if (!(handler instanceof cdk.CfnResource)) {
+    throw new Error('S3 auto-delete provider Lambda not found; cannot route its logs');
+  }
+  handler.addPropertyOverride('LoggingConfig', { LogGroup: logGroup.logGroupName });
 }
