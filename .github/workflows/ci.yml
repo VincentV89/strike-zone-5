@@ -24,7 +24,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
-      - run: npm run format:check
+      - id: check
+        run: npm run format:check
+      # The gate stays blocking; on failure, publish the Prettier rewrite as a `git apply` patch.
+      - name: Capture Prettier patch
+        if: failure() && steps.check.outcome == 'failure'
+        run: |
+          npm run format
+          git diff > prettier.patch
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.check.outcome == 'failure'
+        with:
+          name: prettier-patch-${{ github.sha }}
+          path: prettier.patch
+          retention-days: 14
 
   quality:
     name: Typecheck and lint
@@ -75,9 +88,25 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: ./.github/actions/setup
       # Shipped (runtime) dependencies: block on High or Critical.
-      - run: npm audit --omit=dev --audit-level=high
+      - id: audit-runtime
+        run: npm audit --omit=dev --audit-level=high
       # Build and test tooling never reaches the browser: block on Critical only.
-      - run: npm audit --audit-level=critical
+      - id: audit-all
+        run: npm audit --audit-level=critical
+      # On an audit failure, publish the full report (advisory, dependency path, fix version) for triage.
+      - name: Capture audit report
+        if: failure() && (steps.audit-runtime.outcome == 'failure' || steps.audit-all.outcome == 'failure')
+        run: |
+          npm audit --json > npm-audit.json || true
+          npm ls --all > npm-ls.txt || true
+      - uses: actions/upload-artifact@v4
+        if: failure() && (steps.audit-runtime.outcome == 'failure' || steps.audit-all.outcome == 'failure')
+        with:
+          name: npm-audit-${{ github.sha }}
+          path: |
+            npm-audit.json
+            npm-ls.txt
+          retention-days: 14
 
   # build and synth run in parallel with quality; ci-gate still requires every job to pass.
   build:
