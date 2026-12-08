@@ -51,6 +51,10 @@ test('20 bots for 120 s stay stable (no errors, bounded frame-time tail)', async
   await cmd(page, 'setGodMode', true);
   await page.waitForTimeout(20_000);
   const base = await snap(page);
+  // Release the lock first (as a player would via Esc): while the lock is held the app skips the
+  // click-to-play overlay and goes straight to 'playing', which startRound() does not expect.
+  await cmd(page, 'unlockPointer');
+  await expect.poll(async () => (await snap(page)).screen).toBe('paused');
   await startRound(page, { map: 'warehouse', bots: 20, duration: 600 });
   await skipCountdown(page);
   await cmd(page, 'setGodMode', true);
