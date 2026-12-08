@@ -109,6 +109,19 @@ The Playwright suite writes measured frame rates (with the GPU renderer string) 
 `test-results/performance.json`. The 60 FPS target is only asserted on a hardware GPU; with a software
 renderer the measured value is reported as such.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` (GitHub Actions) runs on every push to `main`, every PR into `main` and on
+manual dispatch. A merge is blocked unless all three jobs pass:
+
+- **verify**: `format:check`, `lint`, `typecheck`, `test:coverage` (≥ 80 % lines), `npm audit` (no
+  runtime findings, no high/critical dev findings) and `build` (incl. the bundle secret scan). It uploads
+  `dist/` as `strikezone-dist-<sha>`.
+- **cdk-synth**: runs `cdk synth` offline against that same bundle and uploads `infra/cdk.out/`.
+- **e2e**: runs the Playwright suite in Chromium on an x86-64 runner and uploads `test-results/`
+  (incl. `performance.json`). The runner uses a software renderer, so the 60 FPS assertion is skipped
+  there. That target still needs one headed run on a GPU machine.
+
 ## Deploy
 
 Prerequisites: AWS credentials in the standard SDK chain (env vars, profile, SSO or container role) and a

@@ -1,0 +1,110 @@
+# StrikeZone CI — every push to main and every PR runs the full quality gate.
+# Deployment is NOT done here (owned by the deployment-pipeline stage); this workflow only proves
+# that a commit is a release candidate and publishes the built bundle as an artifact.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: '24'
+
+jobs:
+  verify:
+    name: lint, typecheck, unit/integration tests, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Format check (Prettier)
+        run: npm run format:check
+      - name: Lint (ESLint)
+        run: npm run lint
+      - name: Typecheck (app + infra)
+        run: npm run typecheck
+      - name: Unit + integration tests with coverage gate (>= 80 % lines)
+        run: npm run test:coverage
+      - name: Dependency audit — runtime deps, fail on any finding
+        run: npm audit --omit=dev --audit-level=low
+      - name: Dependency audit — all deps, fail on high/critical
+        run: npm audit --audit-level=high
+      - name: Build (tsc + Vite + bundle secret scan)
+        run: npm run build
+      - name: Upload site bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: strikezone-dist-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  cdk-synth:
+    name: CDK synth (offline)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: strikezone-dist-${{ github.sha }}
+          path: dist/
+      - name: Synthesize CloudFormation template from the verified bundle
+        working-directory: infra
+        env:
+          STRIKEZONE_SKIP_BUILD: '1'
+          CDK_DEFAULT_REGION: us-east-1
+        run: npx cdk synth --quiet
+      - name: Upload cloud assembly
+        uses: actions/upload-artifact@v4
+        with:
+          name: strikezone-cdk-out-${{ github.sha }}
+          path: infra/cdk.out/
+          if-no-files-found: error
+          retention-days: 14
+
+  e2e:
+    name: browser E2E (Playwright, Chromium)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Install Chromium and its system dependencies
+        run: npx playwright install --with-deps chromium
+      - name: Run the Playwright suite (builds and serves dist/ itself)
+        run: npm run test:e2e
+      - name: Upload Playwright results (incl. performance.json)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strikezone-e2e-results-${{ github.sha }}
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
