@@ -1,0 +1,26 @@
+# Dependencies & build output
+node_modules
+dist/
+coverage/
+infra/cdk.out/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Runtime-owned / harness placeholders (character-device files at the repo root)
+/.bash_profile
+/.bashrc
+/.gitconfig
+/.gitmodules
+/.idea
+/.mcp.json
+/.profile
+/.ripgreprc
+/.vscode
+/.zprofile
+/.zshrc
+/.claude/
+
+# Misc
+.DS_Store
+*.log
