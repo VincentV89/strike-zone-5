@@ -1,0 +1,47 @@
+{
+  "name": "strikezone",
+  "version": "1.0.0",
+  "private": true,
+  "description": "StrikeZone — an original browser-based 3D tactical FPS against CPU bots",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json --noEmit && vite build && tsx scripts/scan-secrets.ts",
+    "preview": "vite preview --port 4173 --strictPort",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p infra/tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "test:e2e": "playwright test",
+    "cdk": "cd infra && cdk",
+    "scan:secrets": "tsx scripts/scan-secrets.ts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "aws-cdk": "^2.1149.0",
+    "aws-cdk-lib": "^2.278.0",
+    "constructs": "^10.8.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "happy-dom": "^21.0.4",
+    "prettier": "^3.10.2",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.75.0",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.1"
+  }
+}

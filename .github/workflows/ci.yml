@@ -1,0 +1,210 @@
+# StrikeZone CI/CD — every push to main and every PR runs the full quality gate (verify, cdk-synth,
+# e2e). Only a push to main (i.e. a merged PR) or a manual run on main then deploys the verified bundle
+# to AWS and smoke-tests the live site. On pull requests and other branches the deploy job is skipped.
+#
+# One-time setup (repository Settings):
+#   - Variables: AWS_DEPLOY_ROLE_ARN (IAM role trusted for GitHub OIDC on this repo's main branch /
+#     the "staging" environment), optional AWS_REGION (default us-east-1), optional STRIKEZONE_STACK_NAME.
+#   - Environment "staging": optionally restrict deployment branches to main.
+# The target account/region must be CDK-bootstrapped (npx cdk bootstrap). No static AWS keys are used.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: '24'
+
+jobs:
+  verify:
+    name: lint, typecheck, unit/integration tests, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Format check (Prettier)
+        run: npm run format:check
+      - name: Lint (ESLint)
+        run: npm run lint
+      - name: Typecheck (app + infra)
+        run: npm run typecheck
+      - name: Unit + integration tests with coverage gate (>= 80 % lines)
+        run: npm run test:coverage
+      - name: Dependency audit — runtime deps, fail on any finding
+        run: npm audit --omit=dev --audit-level=low
+      - name: Dependency audit — all deps, fail on high/critical
+        run: npm audit --audit-level=high
+      - name: Build (tsc + Vite + bundle secret scan)
+        run: npm run build
+      - name: Upload site bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: strikezone-dist-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  cdk-synth:
+    name: CDK synth (offline)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: strikezone-dist-${{ github.sha }}
+          path: dist/
+      - name: Synthesize CloudFormation template from the verified bundle
+        working-directory: infra
+        env:
+          STRIKEZONE_SKIP_BUILD: '1'
+          CDK_DEFAULT_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+        run: npx cdk synth --quiet
+      - name: Upload cloud assembly
+        uses: actions/upload-artifact@v4
+        with:
+          name: strikezone-cdk-out-${{ github.sha }}
+          path: infra/cdk.out/
+          if-no-files-found: error
+          retention-days: 14
+
+  e2e:
+    name: browser E2E (Playwright, Chromium)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Install Chromium and its system dependencies
+        run: npx playwright install --with-deps chromium
+      - name: Run the Playwright suite (builds and serves dist/ itself)
+        run: npm run test:e2e
+      - name: Upload Playwright results (incl. performance.json)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strikezone-e2e-results-${{ github.sha }}
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  deploy:
+    name: deploy to AWS (main only) + smoke test
+    needs: [verify, cdk-synth, e2e]
+    # Merged PRs arrive as a push to main. PRs and every other branch skip this job.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: staging
+      url: ${{ steps.outputs.outputs.site_url }}
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC -> short-lived AWS credentials
+    # Never cancel a deploy mid-flight; queue the next merge behind the running one.
+    concurrency:
+      group: deploy-aws-main
+      cancel-in-progress: false
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      STACK_NAME: ${{ vars.STRIKEZONE_STACK_NAME || 'StrikeZoneWeb' }}
+    steps:
+      - name: Check deployment configuration
+        env:
+          ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          if [ -z "$ROLE_ARN" ]; then
+            echo "::error::Repository variable AWS_DEPLOY_ROLE_ARN is not set; cannot deploy."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Download the verified site bundle (same bytes that passed verify/e2e)
+        uses: actions/download-artifact@v4
+        with:
+          name: strikezone-dist-${{ github.sha }}
+          path: dist/
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: strikezone-deploy-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: CDK deploy (no rebuild; CloudFormation rolls back a failed update)
+        working-directory: infra
+        env:
+          STRIKEZONE_SKIP_BUILD: '1'
+          CDK_DEFAULT_REGION: ${{ env.AWS_REGION }}
+        run: >-
+          npx cdk deploy --all --require-approval never --ci --progress events
+          -c stackName="$STACK_NAME" --outputs-file cdk-outputs.json
+      - name: Read stack outputs
+        id: outputs
+        working-directory: infra
+        run: |
+          node -e '
+            const out = require("./cdk-outputs.json")[process.env.STACK_NAME];
+            if (!out || !out.SiteUrl) { console.error("SiteUrl missing from cdk-outputs.json"); process.exit(1); }
+            const fs = require("node:fs");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `site_url=${out.SiteUrl}\n`);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+              `### Deployed ${process.env.GITHUB_SHA}\n- Site: ${out.SiteUrl}\n- Distribution: ${out.DistributionId}\n- Bucket: ${out.BucketName}\n`);
+          '
+      - name: Smoke test — HTTP reachability of the live site
+        env:
+          SITE_URL: ${{ steps.outputs.outputs.site_url }}
+        run: |
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/") || code=000
+            [ "$code" = "200" ] && break
+            echo "attempt $i: HTTP $code, retrying in 10 s"; sleep 10
+          done
+          [ "$code" = "200" ] || { echo "::error::$SITE_URL did not return 200"; exit 1; }
+          curl -fsS "$SITE_URL/" | grep -q 'id="game-canvas"'
+      - name: Install Chromium and its system dependencies
+        run: npx playwright install --with-deps chromium
+      - name: Smoke test — deployed-site Playwright spec (HTTPS, headers, SPA fallback, playable round)
+        env:
+          STRIKEZONE_BASE_URL: ${{ steps.outputs.outputs.site_url }}
+        run: npx playwright test tests/e2e/deployed.spec.ts
+      - name: Upload deploy outputs and smoke results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strikezone-deploy-${{ github.sha }}
+          path: |
+            infra/cdk-outputs.json
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 30
